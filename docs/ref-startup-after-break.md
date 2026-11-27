@@ -10,37 +10,154 @@ Full detail / bugs / Steps 1–5 archive notes: `P2-runbook.md`. Plan: `swarm_se
 
 ## 0. Quick Start: Phase 3 Unified Air-Ground Simulation (Modern Gazebo)
 
-When resuming to test or demonstrate the full **heterogeneous 4-robot swarm** (3 Anti-Tip Mini-Rovers + 1 PX4 Aerial Drone in the House):
+When running the heterogeneous 4-robot swarm (3 Anti-Tip Mini-Rovers + 1 PX4 Aerial Drone in the authentic House):
 
-### Terminal 1: Launch Modern Gazebo + 3 Rovers + Drone + Bridges
-```bash
-cd ~/swarm-search
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-export LIBGL_ALWAYS_SOFTWARE=1
-ros2 launch launch/unified_swarm_house.launch.py
-```
+### Why do we launch Gazebo and PX4 separately?
+PX4's internal `gz_bridge` has a hardcoded 1000ms service timeout when asking Gazebo to create/load the world. Because the authentic house contains 21 walls and detailed furniture meshes, Gazebo takes 2–3 seconds to initialize on startup. Launching Gazebo first and attaching PX4 standalone (`PX4_GZ_STANDALONE=1`) guarantees 100% startup reliability without timeouts!
 
-### Terminal 2: Start PX4 DDS Bridge
+### Terminal 1: Fast DDS MicroXRCEAgent
 ```bash
 MicroXRCEAgent udp4 -p 8888
 ```
 
-### Terminal 3: Autonomous Aerial Scout (Overhead Recon)
+### Terminal 2: Modern Gazebo (House World)
 ```bash
-cd ~/swarm-search
-source /opt/ros/humble/setup.bash
-source install/setup.bash
+export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA
+export LIBGL_ALWAYS_SOFTWARE=1
+export GZ_SIM_RESOURCE_PATH=~/swarm-search/models:~/.gazebo/models:~/PX4-Autopilot/Tools/simulation/gz/models
+gz sim -r /home/pruth/swarm-search/worlds/house_garden.sdf
+```
+
+### Terminal 3: Spawn Drone & 3 Anti-Tip Mini-Rovers
+```bash
+# 1. Spawn Aerial Drone (south courtyard):
+gz service -s /world/house_garden/create \
+  --reqtype gz.msgs.EntityFactory \
+  --reptype gz.msgs.Boolean \
+  --timeout 5000 \
+  --req 'sdf_filename: "/home/pruth/swarm-search/models/x500_downward_cam/model.sdf", name: "x500_downward_cam", pose: {position: {x: 0.5, y: -3.2, z: 0.2}}'
+
+# 2. Spawn 3 Anti-Tip Mini-Rovers (each with its own namespaced topics):
+gz service -s /world/house_garden/create \
+  --reqtype gz.msgs.EntityFactory \
+  --reptype gz.msgs.Boolean \
+  --timeout 5000 \
+  --req 'sdf_filename: "/home/pruth/swarm-search/models/mini_rover/model_TB3_1.sdf", name: "TB3_1", pose: {position: {x: 0.5, y: -1.5, z: 0.05}}'
+
+gz service -s /world/house_garden/create \
+  --reqtype gz.msgs.EntityFactory \
+  --reptype gz.msgs.Boolean \
+  --timeout 5000 \
+  --req 'sdf_filename: "/home/pruth/swarm-search/models/mini_rover/model_TB3_2.sdf", name: "TB3_2", pose: {position: {x: -0.3, y: 0.4, z: 0.05}}'
+
+gz service -s /world/house_garden/create \
+  --reqtype gz.msgs.EntityFactory \
+  --reptype gz.msgs.Boolean \
+  --timeout 5000 \
+  --req 'sdf_filename: "/home/pruth/swarm-search/models/mini_rover/model_TB3_3.sdf", name: "TB3_3", pose: {position: {x: 1.5, y: 1.6, z: 0.05}}'
+```
+
+### Terminal 4: PX4 Autopilot SITL (Standalone mode)
+Attach directly to the already-spawned drone `x500_downward_cam`:
+```bash
+cd ~/PX4-Autopilot
+export PX4_GZ_STANDALONE=1
+export PX4_GZ_WORLD=house_garden
+export PX4_GZ_MODEL_NAME=x500_downward_cam
+export PX4_SIM_MODEL=gz_x500
+./build/px4_sitl_default/bin/px4
+```
+*(Notice: With `PX4_GZ_MODEL_NAME=x500_downward_cam`, PX4 attaches directly to your spawned drone and will NEVER spawn a duplicate `x500_0` inside the wall!)*
+
+### Terminal 5: ROS 2 ↔ Gazebo Bridge (`unified_swarm_bridge.launch.py`)
+```bash
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 launch launch/unified_swarm_bridge.launch.py
+```
+
+### Terminal 6: SLAM Toolbox + Nav2 (All 3 Rovers)
+```bash
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 launch launch/swarm_navigation.launch.py
+```
+
+### Terminal 7: Map Merge + Ground Exploration
+*(Note: `gt_map_tf_node` listens to Gazebo Classic's `/gazebo/model_states`, so in Modern Gazebo we publish static `shared_map -> TB3_X/map` TFs at the spawn poses alongside `merge_node` and `shared_map_relay`.)*
+```bash
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 run tf2_ros static_transform_publisher --x 0.5 --y -1.5 --z 0 --frame-id shared_map --child-frame-id TB3_1/map &
+ros2 run tf2_ros static_transform_publisher --x -0.3 --y 0.4 --z 0 --frame-id shared_map --child-frame-id TB3_2/map &
+ros2 run tf2_ros static_transform_publisher --x 1.5 --y 1.6 --z 0 --frame-id shared_map --child-frame-id TB3_3/map &
+ros2 run map_merge_swarm merge_node --ros-args -p use_sim_time:=true &
+ros2 run map_merge_swarm shared_map_relay --ros-args -p use_sim_time:=true &
+ros2 launch explore_swarm explore.launch.py
+```
+
+### Terminal 8: Autonomous Aerial Reconnaissance (`aerial_scout_node`)
+```bash
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run explore_swarm aerial_scout_node
 ```
 
-### Terminal 4: Goal Assigner (Candidate Pin Priority + Frontiers)
+### Terminal 9: RViz2
 ```bash
-cd ~/swarm-search
-source /opt/ros/humble/setup.bash
-source install/setup.bash
-ros2 run explore_swarm goal_assigner
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
+ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
 ```
+In RViz2, set **Fixed Frame** to `shared_map` and add `/shared_map` (`Map`), `/frontiers` (`PoseArray`), `/candidate_pins` (`PoseArray`), and `/TB3_1/scan`, `/TB3_2/scan`, `/TB3_3/scan` (`LaserScan`).
+
+> **Ground-only test (3 mini-rovers, no drone):** Skip Terminal 1 (`MicroXRCEAgent`), the `x500_downward_cam` spawn in Terminal 3, Terminal 4 (`px4`), and Terminal 8 (`aerial_scout_node`).
+
+### 🛑 Clean Stop / Reset Everything
+```bash
+pkill -9 -f "gz sim" 2>/dev/null || true
+pkill -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|static_transform_publisher|rviz2" 2>/dev/null || true
+```
+
+### ⚙️ Current Config & Next Steps (2026-11-27)
+- **Mini-Rover LiDAR Range:** Set to `5.0 m` (`<max>5.0</max>`) in `models/mini_rover/model*.sdf` (realistic indoor robot-vacuum LDS range; forces room-by-room exploration instead of seeing through the whole house at `8.0 m`).
+- **Gazebo RTF (~20–30%):** Caused by `LIBGL_ALWAYS_SOFTWARE=1` (CPU rendering), 4 active RGB cameras, 3 `gpu_lidar`s, and `<cast_shadows>true</cast_shadows>` in `worlds/house_garden.sdf`. To speed up: test without `LIBGL_ALWAYS_SOFTWARE=1`, set `<cast_shadows>false</cast_shadows>`, or run `gz sim -s -r` headless when recording RViz2.
+- **Next Milestone:** Implement camera image detection in `aerial_scout_node.py` (`_camera_cb` on `/drone/camera/image_raw`) to detect targets and publish real `/candidate_pins`, then record the full air-ground demo.
+
+---
+
+### 🚨 Fast Drone Reset & Crash Recovery (No Full Restart Needed!)
+
+If the drone crashes or behaves unexpectedly, **do NOT restart Gazebo, DDS, or the Rovers**. You can reset the drone in 10 seconds:
+
+1. **Stop PX4 (Terminal 4):**
+   Press `Ctrl + C`.
+
+2. **Delete Crashed Drone in Gazebo (from any spare terminal or GUI):**
+   * *GUI Method:* In the Gazebo left panel Entity Tree, click `x500_0` or `x500_downward_cam` and press `Delete`.
+   * *CLI Method:*
+     ```bash
+     gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_0", type: 2'
+     gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'
+     ```
+
+3. **Spawn Fresh Drone at the South Courtyard:**
+   ```bash
+   gz service -s /world/house_garden/create \
+     --reqtype gz.msgs.EntityFactory \
+     --reptype gz.msgs.Boolean \
+     --timeout 5000 \
+     --req 'sdf_filename: "/home/pruth/swarm-search/models/x500_downward_cam/model.sdf", name: "x500_downward_cam", pose: {position: {x: 0.5, y: -3.2, z: 0.2}}'
+   ```
+
+4. **Restart PX4 (Terminal 4):**
+   ```bash
+   cd ~/PX4-Autopilot
+   export PX4_GZ_STANDALONE=1
+   export PX4_GZ_WORLD=house_garden
+   export PX4_SIM_MODEL=gz_x500
+   ./build/px4_sitl_default/bin/px4
+   ```
+
+5. **Restart Scout Node (Terminal 5):**
+   ```bash
+   ros2 run explore_swarm aerial_scout_node
+   ```
 
 ---
 

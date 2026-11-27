@@ -126,13 +126,16 @@ def generate_launch_description():
         # Rover 1
         "/model/TB3_1/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist",
         "/model/TB3_1/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry",
+        "/model/TB3_1/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
         "/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan",
         # Rover 2
         "/model/TB3_2/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist",
         "/model/TB3_2/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry",
+        "/model/TB3_2/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
         # Rover 3
         "/model/TB3_3/cmd_vel@geometry_msgs/msg/Twist]gz.msgs.Twist",
         "/model/TB3_3/odometry@nav_msgs/msg/Odometry[gz.msgs.Odometry",
+        "/model/TB3_3/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image",
     ]
 
     gz_bridge_node = Node(
@@ -146,10 +149,13 @@ def generate_launch_description():
             ("/camera_info", "/drone/camera/camera_info"),
             ("/model/TB3_1/cmd_vel", "/TB3_1/cmd_vel"),
             ("/model/TB3_1/odometry", "/TB3_1/odom"),
+            ("/model/TB3_1/camera/image_raw", "/TB3_1/camera/image_raw"),
             ("/model/TB3_2/cmd_vel", "/TB3_2/cmd_vel"),
             ("/model/TB3_2/odometry", "/TB3_2/odom"),
+            ("/model/TB3_2/camera/image_raw", "/TB3_2/camera/image_raw"),
             ("/model/TB3_3/cmd_vel", "/TB3_3/cmd_vel"),
             ("/model/TB3_3/odometry", "/TB3_3/odom"),
+            ("/model/TB3_3/camera/image_raw", "/TB3_3/camera/image_raw"),
         ],
     )
 

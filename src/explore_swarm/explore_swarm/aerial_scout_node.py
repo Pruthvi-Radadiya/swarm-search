@@ -95,17 +95,44 @@ class AerialScoutNode(Node):
         self.arming_state = 0
 
         # Flight Parameters
-        self.cruise_altitude = -1.9  # PX4 NED frame: negative is UP (1.9m height)
-        self.acceptance_radius = 0.35  # meters (waypoint arrival tolerance)
+        self.cruise_altitude = (
+            -3.2
+        )  # PX4 NED frame: negative is UP (3.2m height, safely clears all 2.5m walls)
+        self.acceptance_radius = 0.50  # meters (waypoint arrival tolerance)
 
         # ------------------------------------------------------------------
-        # Waypoints: Circuit of rooms across turtlebot3_house layout (X, Y)
+        # Waypoints: Exact Room Centers & Furniture Positions
+        # ------------------------------------------------------------------
+        # Drone spawns outside south courtyard at (0.5, -3.2) in Gazebo ENU.
+        # Waypoints are defined in authentic Gazebo House ENU coordinates:
+        #   Gazebo X = East,  Gazebo Y = North
+        self.spawn_gazebo_x = 0.5
+        self.spawn_gazebo_y = -3.2
+
+        self.house_waypoints = [
+            (0.88, -0.58),  # 1. Entrance Courtyard (directly above Mailbox)
+            (6.36, -2.73),  # 2. East Dining Area (centered between Cafe Tables)
+            (4.88, 2.93),   # 3. Northeast Kitchen (directly above Marble Table)
+            (1.88, 1.91),   # 4. Northeast Kitchen / Prep Area (directly above Trash Can)
+            (-0.50, 0.80),  # 5. Main Hall / Living Room Center
+            (-2.66, 2.42),  # 6. West-Central Room (directly above Large Wooden Table)
+            (-4.69, 4.89),  # 7. Northwest Bedroom (directly above Trash Can 0 & Bookshelf)
+            (-6.00, 3.00),  # 8. Northwest Bedroom Main Center
+            (-6.30, -1.50), # 9. Southwest Storage Room Center
+        ]
+
+        # ------------------------------------------------------------------
+        # Coordinate Frame Conversion: Gazebo (ENU) -> PX4 Local (NED)
+        # ------------------------------------------------------------------
+        # Gazebo ENU: X_gazebo = East,  Y_gazebo = North, Z_gazebo = Up
+        # PX4 NED:    X_px4 = North,    Y_px4 = East,     Z_px4 = Down
+        # Therefore:
+        #   X_px4 =  (Y_gazebo - Y_spawn)  [North displacement]
+        #   Y_px4 =  (X_gazebo - X_spawn)  [East displacement]
         # ------------------------------------------------------------------
         self.waypoints = [
-            (1.5, 1.0),  # Room 1 (Living room / dining)
-            (2.5, -1.8),  # Room 2 (Corner bedroom)
-            (-1.5, -2.0),  # Room 3 (Lower hall / office)
-            (-2.0, 1.2),  # Room 4 (Kitchen / upper area)
+            (gy - self.spawn_gazebo_y, gx - self.spawn_gazebo_x)
+            for (gx, gy) in self.house_waypoints
         ]
         self.current_wp_idx = 0
         self.inspect_start_time = None
@@ -152,6 +179,8 @@ class AerialScoutNode(Node):
         msg.position = True
         msg.velocity = False
         msg.acceleration = False
+        msg.attitude = False
+        msg.body_rate = False
         msg.timestamp = int(self.get_clock().now().nanoseconds / 1000)
         self.offboard_mode_pub.publish(msg)
 
@@ -190,35 +219,56 @@ class AerialScoutNode(Node):
         current_altitude = -self.pos_z
 
         # -------------------------------------------------------------
-        # STATE 0: INIT (Wait 1 second for DDS connection, then arm)
+        # STATE 0: INIT (Wait 1.5s for DDS stream, then switch to Offboard & Arm)
         # -------------------------------------------------------------
         if self.current_state == ScoutState.INIT:
-            # Hold origin while starting stream
-            self.publish_position_setpoint(0.0, 0.0, 0.0)
+            # Hold current position while starting offboard stream
+            self.publish_position_setpoint(0.0, 0.0, self.pos_z)
 
             if self.timer_step >= 15:  # 1.5s of stream
-                self.get_logger().info("🚁 Switching to Offboard mode & Arming...")
-                # Switch to Offboard (Mode 6)
-                self.send_cmd(
-                    VehicleCommand.VEHICLE_CMD_DO_SET_MODE, param1=1.0, param2=6.0
+                is_offboard = (
+                    self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
                 )
-                # Arm motors
-                self.send_cmd(
-                    VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=1.0
-                )
-                self.current_state = ScoutState.TAKEOFF
+                is_armed = self.arming_state == VehicleStatus.ARMING_STATE_ARMED
+
+                if is_offboard and is_armed:
+                    self.get_logger().info(
+                        "🚁 Offboard & Armed confirmed! Taking off..."
+                    )
+                    self.current_state = ScoutState.TAKEOFF
+                elif self.timer_step % 10 == 0:
+                    self.get_logger().info(
+                        f"🚁 Switching to Offboard & Arming (nav={self.nav_state}, arm={self.arming_state})..."
+                    )
+                    if not is_offboard:
+                        self.send_cmd(
+                            VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+                            param1=1.0,
+                            param2=6.0,
+                        )
+                    if not is_armed:
+                        self.send_cmd(
+                            VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
+                            param1=1.0,
+                        )
 
         # -------------------------------------------------------------
-        # STATE 1: TAKEOFF (Climb to cruise altitude)
+        # STATE 1: TAKEOFF (Climb vertically to safe cruise altitude)
         # -------------------------------------------------------------
         elif self.current_state == ScoutState.TAKEOFF:
+            # Command vertical climb to cruise altitude while locking horizontal (0, 0)
             self.publish_position_setpoint(0.0, 0.0, self.cruise_altitude)
 
-            if current_altitude >= 1.75:
+            # Strict safety gate: must reach at least 3.0m vertically before horizontal travel
+            if current_altitude >= 3.0:
                 self.get_logger().info(
-                    f"✅ Takeoff complete! Altitude reached: {current_altitude:.2f}m. Commencing room tour."
+                    f"✅ Safe clearance reached! Altitude: {current_altitude:.2f}m. Commencing room tour."
                 )
                 self.current_state = ScoutState.CRUISE
+            elif self.timer_step % 10 == 0:
+                self.get_logger().info(
+                    f"⏳ Climbing vertically... Current altitude: {current_altitude:.2f}m / 3.20m target. Holding (0,0)."
+                )
 
         # -------------------------------------------------------------
         # STATE 2: CRUISE (Navigate to current room waypoint)
@@ -247,8 +297,9 @@ class AerialScoutNode(Node):
 
             # After 3 seconds of stable hover
             if time.time() - self.inspect_start_time >= 3.0:
-                # Drop candidate pin for the ground team!
-                self._publish_candidate_pin(target_x, target_y)
+                # Drop candidate pin in true house map coordinates for the ground team!
+                house_x, house_y = self.house_waypoints[self.current_wp_idx]
+                self._publish_candidate_pin(house_x, house_y)
 
                 # Move to next waypoint or return home
                 self.current_wp_idx += 1
@@ -295,7 +346,8 @@ def main(args=None):
         node.get_logger().info("Scout node stopped by user.")
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

@@ -112,7 +112,7 @@
           </scan>
           <range>
             <min>0.12</min>
-            <max>8.0</max>
+            <max>5.0</max>
             <resolution>0.01</resolution>
           </range>
         </ray>
@@ -249,8 +249,8 @@
       <min_linear_acceleration>-1.0</min_linear_acceleration>
       <max_angular_acceleration>2.0</max_angular_acceleration>
       <min_angular_acceleration>-2.0</min_angular_acceleration>
-      <topic>cmd_vel</topic>
-      <odom_topic>odom</odom_topic>
+      <topic>/cmd_vel</topic>
+      <odom_topic>/odom</odom_topic>
       <frame_id>odom</frame_id>
       <child_frame_id>base_footprint</child_frame_id>
     </plugin>
