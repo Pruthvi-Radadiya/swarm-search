@@ -104,20 +104,30 @@ ros2 run explore_swarm aerial_scout_node
 cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
 ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
 ```
-In RViz2, set **Fixed Frame** to `shared_map` and add `/shared_map` (`Map`), `/frontiers` (`PoseArray`), `/candidate_pins` (`PoseArray`), and `/TB3_1/scan`, `/TB3_2/scan`, `/TB3_3/scan` (`LaserScan`).
+In RViz2, set **Fixed Frame** to `shared_map` and add `/shared_map` (`Map`), `/frontiers` (`PoseArray`), `/detected_pins` (`PoseArray`), `/drone/camera/detections` (`Image`), and `/TB3_1/scan`, `/TB3_2/scan`, `/TB3_3/scan` (`LaserScan`).
 
 > **Ground-only test (3 mini-rovers, no drone):** Skip Terminal 1 (`MicroXRCEAgent`), the `x500_downward_cam` spawn in Terminal 3, Terminal 4 (`px4`), and Terminal 8 (`aerial_scout_node`).
 
 ### 🛑 Clean Stop / Reset Everything
 ```bash
-pkill -9 -f "gz sim" 2>/dev/null || true
+pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
 pkill -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|static_transform_publisher|rviz2" 2>/dev/null || true
 ```
 
+> **WSL2 OpenGL Fix (`D3D12: Removing Device` / `failed to load driver: swrast`):** Do not mix `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` with `LIBGL_ALWAYS_SOFTWARE=1`. If Gazebo's Qt OpenGL context fails, run:
+> ```bash
+> unset MESA_D3D12_DEFAULT_ADAPTER_NAME
+> export LIBGL_ALWAYS_SOFTWARE=1
+> export GALLIUM_DRIVER=llvmpipe
+> ```
+
 ### ⚙️ Current Config & Next Steps (2026-11-27)
 - **Mini-Rover LiDAR Range:** Set to `5.0 m` (`<max>5.0</max>`) in `models/mini_rover/model*.sdf` (realistic indoor robot-vacuum LDS range; forces room-by-room exploration instead of seeing through the whole house at `8.0 m`).
+- **Courtyard South Fence (Physical, Rovers):** Added `courtyard_south_fence` (`y = -2.5 m`, `x ∈ [-5.175, 4.925]`, `0.35 m` tall) in `worlds/house_garden.sdf` touching `Wall_88` (west) and `Wall_93` (east) to keep rovers inside the house entrance courtyard while leaving the drone spawn `(0.5, -3.2)` clear.
+- **Drone Geofence (Imaginary, Software):** `aerial_scout_node.py` clamps all setpoints to `x ∈ [-8.5, 8.5]`, `y ∈ [-6.0, 6.5]`, `altitude <= 5.0 m` (Gazebo ENU) and triggers `RETURN_HOME` if breached.
 - **Gazebo RTF (~20–30%):** Caused by `LIBGL_ALWAYS_SOFTWARE=1` (CPU rendering), 4 active RGB cameras, 3 `gpu_lidar`s, and `<cast_shadows>true</cast_shadows>` in `worlds/house_garden.sdf`. To speed up: test without `LIBGL_ALWAYS_SOFTWARE=1`, set `<cast_shadows>false</cast_shadows>`, or run `gz sim -s -r` headless when recording RViz2.
-- **Next Milestone:** Implement camera image detection in `aerial_scout_node.py` (`_camera_cb` on `/drone/camera/image_raw`) to detect targets and publish real `/candidate_pins`, then record the full air-ground demo.
+- **Air-ground priority (2-tier):** Drone publishes real camera hits on `/detected_pins` (INSPECT hover only). Assigner sends the **closest idle rover** to each pin (no range cap; runs on a 1 Hz timer, independent of frontiers). Frontiers still explore the whole house. Tour waypoint `/candidate_pins` removed as redundant.
+- **Next Milestone:** Record the full air-ground demo (detected pins + frontier fallback).
 
 ---
 
@@ -150,12 +160,15 @@ If the drone crashes or behaves unexpectedly, **do NOT restart Gazebo, DDS, or t
    cd ~/PX4-Autopilot
    export PX4_GZ_STANDALONE=1
    export PX4_GZ_WORLD=house_garden
+   export PX4_GZ_MODEL_NAME=x500_downward_cam
    export PX4_SIM_MODEL=gz_x500
    ./build/px4_sitl_default/bin/px4
    ```
+   *(Always set `PX4_GZ_MODEL_NAME=x500_downward_cam` so PX4 attaches to the spawned drone and does not create a duplicate `x500_0`.)*
 
-5. **Restart Scout Node (Terminal 5):**
+5. **Restart Scout Node (Terminal 8):**
    ```bash
+   cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
    ros2 run explore_swarm aerial_scout_node
    ```
 

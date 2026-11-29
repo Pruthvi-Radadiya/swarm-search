@@ -49,10 +49,10 @@ flowchart TD
     subgraph Coord["Coordination Engine (explore_swarm)"]
         Merger["Map Merger\n(/shared_map)"]
         Frontier["Frontier Detector\n(/frontiers)"]
-        Assigner["Goal Assigner (6 Patterns + Pin Priority)\n- Dynamic Dispatch: Nearest rover takes Candidate Pin\n- Parallel Search: Other rovers expand frontiers"]
+        Assigner["Goal Assigner (6 Patterns + Detected-Pin Priority)\n- Closest idle rover → /detected_pins\n- Other rovers expand /frontiers"]
     end
 
-    Drone -->|/candidate_pins| Assigner
+    Drone -->|/detected_pins| Assigner
     Merger --> Assigner
     Frontier --> Assigner
     Assigner -->|NavigateToPose| TB1
@@ -61,8 +61,8 @@ flowchart TD
 ```
 
 ### Why this architecture?
-1. **Redundancy (No Single Point of Failure)**: All 3 ground rovers carry cameras. If one robot gets stuck or blocked by a door, any of the remaining rovers can verify the aerial candidate pin.
-2. **Speed (Minimizing Time-to-Find)**: The aerial drone covers large distances across the ceiling in seconds. The coordinator immediately dispatches the closest rover to the candidate pin while teammates continue expanding the map.
+1. **Redundancy (No Single Point of Failure)**: All 3 ground rovers carry cameras. If one robot gets stuck or blocked by a door, any of the remaining rovers can investigate a detected pin.
+2. **Speed (Minimizing Time-to-Find)**: The aerial drone covers the ceiling tour quickly and publishes real `/detected_pins` during INSPECT hover. The assigner sends the **closest idle rover**; teammates keep expanding frontiers (full-house coverage does not depend on tour waypoint pins).
 3. **Compute Efficiency**: Cameras run at **320×240 or 640×480 at 5 Hz**, keeping GPU VRAM well within the 6 GB budget on WSL2.
 
 ---
@@ -173,40 +173,23 @@ In the TurtleBot SDF or URDF:
 
 ---
 
-### Stage 3: Aerial Scout Node (`aerial_scout_node.py`) & Downward Camera — 🎯 Next Up (Post-Break)
+### Stage 3: Aerial Scout Node (`aerial_scout_node.py`) & Downward Camera — ✅ Done
 
-Create a dedicated ROS 2 node in `src/explore_swarm/explore_swarm/aerial_scout_node.py` (or a dedicated package).
-
-#### 3.1 Responsibilities
-1. **Takeoff & Altitude Hold**: Commands $v_z$ until altitude reaches $1.9\text{m}$, then holds with PID or closed-loop position control.
-2. **Room Tour (Waypoints)**: Follows a predefined or frontier-guided sequence of room waypoints across the house layout.
-3. **Candidate Pin Generation**:
-   * As it sweeps over a room, it identifies high-interest regions (e.g., center of large unmapped spaces or visual candidates).
-   * Publishes the location onto `/candidate_pins` (`geometry_msgs/msg/PoseArray`).
+Autonomous PX4 offboard tour + INSPECT hover. Camera detection publishes **`/detected_pins`** only while hovering (avoids duplicate pins from tilted cruise frames). Tour waypoint `/candidate_pins` removed — frontiers cover the house.
 
 ---
 
-### Stage 4: Hierarchical Goal Assigner Upgrade (`goal_assigner.py`)
-
-Upgrade [`goal_assigner.py`](file:///home/pruth/swarm-search/src/explore_swarm/explore_swarm/goal_assigner.py) to support **Candidate Pin Priority**:
+### Stage 4: Hierarchical Goal Assigner (`goal_assigner.py`) — ✅ Done (2-tier)
 
 ```python
-# Pseudocode logic in goal_assigner.py
-def _select_goal_for_robot(self, robot_name):
-    # 1. First priority: Are there active drone candidate pins?
-    if self._candidate_pins:
-        nearest_pin = self._find_best_candidate_pin(robot_name)
-        if nearest_pin and not self._is_pin_claimed_by_other(nearest_pin, robot_name):
-            self._claim_pin(nearest_pin, robot_name)
-            return nearest_pin
-
-    # 2. Second priority: Standard frontier exploration (Patterns 1–6)
-    return self._find_best_frontier(robot_name)
+# Priority order
+# 1. /detected_pins → closest idle rover (1 Hz timer; no range cap; not gated on frontiers)
+# 2. /frontiers → Patterns 1–6 exploration
 ```
 
 #### Key Rules:
-* **Pin Clearance Threshold**: When any ground rover arrives within $0.8\text{m}$ of a candidate pin, the pin is marked `CONFIRMED / CLEARED` and removed from the active pin set.
-* **Non-blocking Teammates**: If Robot 1 takes a candidate pin in Room A, Robots 2 and 3 do not wait—they continue exploring local frontiers in Rooms B and C.
+* **Pin Clearance**: Rover within $0.8\text{m}$ of its claimed detected pin → pin cleared.
+* **Non-blocking Teammates**: One rover takes a pin; others keep exploring frontiers.
 
 ---
 
@@ -224,13 +207,12 @@ def _select_goal_for_robot(self, robot_name):
    * Send takeoff command to $z = 1.9\text{m}$.
    * Verify altitude hold stability and downward camera view.
 
-3. **Test 3 — Candidate Pin Dispatch**:
-   * Publish a synthetic pin: `ros2 topic pub --once /candidate_pins ...`
-   * Observe `goal_assigner`: verify the closest TurtleBot immediately preempts its frontier goal to navigate to the pin.
+3. **Test 3 — Detected Pin Dispatch**:
+   * Publish a synthetic pin: `ros2 topic pub --once /detected_pins ...` (or fly INSPECT over a red marker).
+   * Observe `goal_assigner`: closest idle rover navigates to the pin (works even with empty frontiers).
 
 4. **Test 4 — Full Coordinated Sweep**:
-   * Drone sweeps waypoints overhead.
-   * Ground swarm follows pins and frontiers concurrently.
+   * Drone tour + INSPECT detections; ground swarm follows `/detected_pins` and `/frontiers`.
 
 ---
 
@@ -251,9 +233,8 @@ def _select_goal_for_robot(self, robot_name):
 ## 6. Phase 3 Deliverables Checklist
 
 - [x] Forward RGB camera plugin active on `TB3_1`, `TB3_2`, `TB3_3` (Verified in rqt & RViz)
-- [ ] Gazebo quadrotor drone model with altitude control & downward camera
-- [ ] Drone spawn launch integration
-- [ ] `aerial_scout_node.py` waypoint follower & `/candidate_pins` publisher
-- [ ] Hierarchical task allocation in `goal_assigner.py` (Pin priority + fallback to frontiers)
+- [x] PX4 x500 downward camera + unified Gazebo house spawn
+- [x] `aerial_scout_node.py` waypoint tour + INSPECT `/detected_pins`
+- [x] Hierarchical assigner: closest rover → `/detected_pins`, else `/frontiers`
 - [ ] Multi-agent air-ground exploration demo recorded
 

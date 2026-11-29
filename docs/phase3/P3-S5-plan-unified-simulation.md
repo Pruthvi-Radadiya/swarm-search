@@ -85,7 +85,7 @@ flowchart TD
     Drone <-->|uORB| DDS <-->|px4_msgs| Scout
     Drone -->|gz.msgs.Image| Bridge -->|/drone/camera/image_raw| Scout
     R1 & R2 & R3 <-->|gz.msgs| Bridge <-->|/TB3_*/cmd_vel & /scan| SLAM
-    Scout -->|/candidate_pins| Assigner
+    Scout -->|/detected_pins| Assigner
     Assigner -->|NavigateToPose| SLAM
 ```
 

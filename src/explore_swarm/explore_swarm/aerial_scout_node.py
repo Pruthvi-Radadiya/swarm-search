@@ -4,14 +4,18 @@ aerial_scout_node.py - Autonomous Aerial Reconnaissance Scout for Phase 3.
 
 Responsibilities:
 1. Connects to PX4 Autopilot SITL via ROS 2 DDS (px4_msgs).
-2. Autonomous State Machine: Arm -> Takeoff (1.9m) -> Waypoint Tour -> Drop Pins -> Return & Land.
-3. Publishes discovered high-priority targets onto /candidate_pins (geometry_msgs/msg/PoseArray).
-4. Subscribes to /drone/camera/image_raw for downward camera frames.
+2. Autonomous State Machine: Arm -> Takeoff -> Waypoint Tour -> Hover Inspect -> Return & Land.
+3. During INSPECT hover, detects red targets from /drone/camera/image_raw and publishes
+   /detected_pins (PoseArray in shared_map) for priority ground dispatch.
+4. House coverage remains frontier-driven; tour waypoint pins (/candidate_pins) are not used.
 """
 
+import math
 import time
 from enum import Enum
 
+import cv2
+import numpy as np
 import rclpy
 
 # Standard ROS 2 messages
@@ -75,13 +79,14 @@ class AerialScoutNode(Node):
         )
 
         # ------------------------------------------------------------------
-        # Downward Camera & Swarm Perception
+        # Downward Camera & Swarm Perception (/detected_pins only)
         # ------------------------------------------------------------------
         self.camera_sub = self.create_subscription(
             Image, "/drone/camera/image_raw", self._camera_cb, 10
         )
-        self.candidate_pins_pub = self.create_publisher(
-            PoseArray, "/candidate_pins", 10
+        self.detected_pins_pub = self.create_publisher(PoseArray, "/detected_pins", 10)
+        self.debug_img_pub = self.create_publisher(
+            Image, "/drone/camera/detections", 10
         )
 
         # ------------------------------------------------------------------
@@ -93,12 +98,22 @@ class AerialScoutNode(Node):
         self.pos_z = 0.0
         self.nav_state = 0
         self.arming_state = 0
+        self.yaw = 0.0
+        self.detected_pins = []  # List of (x, y) tuples in shared_map
+        self.q = (1.0, 0.0, 0.0, 0.0)  # (w, x, y, z)
 
         # Flight Parameters
         self.cruise_altitude = (
             -3.2
         )  # PX4 NED frame: negative is UP (3.2m height, safely clears all 2.5m walls)
         self.acceptance_radius = 0.50  # meters (waypoint arrival tolerance)
+
+        # Imaginary Software Geofence in Gazebo ENU (house + ~1m margin, 5m ceiling)
+        self.geofence_x_min = -8.5
+        self.geofence_x_max = 8.5
+        self.geofence_y_min = -6.0
+        self.geofence_y_max = 6.5
+        self.geofence_max_alt = 5.0
 
         # ------------------------------------------------------------------
         # Waypoints: Exact Room Centers & Furniture Positions
@@ -112,13 +127,16 @@ class AerialScoutNode(Node):
         self.house_waypoints = [
             (0.88, -0.58),  # 1. Entrance Courtyard (directly above Mailbox)
             (6.36, -2.73),  # 2. East Dining Area (centered between Cafe Tables)
-            (4.88, 2.93),   # 3. Northeast Kitchen (directly above Marble Table)
-            (1.88, 1.91),   # 4. Northeast Kitchen / Prep Area (directly above Trash Can)
+            (4.88, 2.93),  # 3. Northeast Kitchen (directly above Marble Table)
+            (1.88, 1.91),  # 4. Northeast Kitchen / Prep Area (directly above Trash Can)
             (-0.50, 0.80),  # 5. Main Hall / Living Room Center
             (-2.66, 2.42),  # 6. West-Central Room (directly above Large Wooden Table)
-            (-4.69, 4.89),  # 7. Northwest Bedroom (directly above Trash Can 0 & Bookshelf)
+            (
+                -4.69,
+                4.89,
+            ),  # 7. Northwest Bedroom (directly above Trash Can 0 & Bookshelf)
             (-6.00, 3.00),  # 8. Northwest Bedroom Main Center
-            (-6.30, -1.50), # 9. Southwest Storage Room Center
+            (-6.30, -1.50),  # 9. Southwest Storage Room Center
         ]
 
         # ------------------------------------------------------------------
@@ -136,7 +154,6 @@ class AerialScoutNode(Node):
         ]
         self.current_wp_idx = 0
         self.inspect_start_time = None
-        self.published_pins = []
 
         # ------------------------------------------------------------------
         # 10 Hz Control Loop Timer (Heartbeat + Trajectory)
@@ -156,10 +173,115 @@ class AerialScoutNode(Node):
         self.pos_x = msg.position[0]
         self.pos_y = msg.position[1]
         self.pos_z = msg.position[2]
+        self.q = (float(msg.q[0]), float(msg.q[1]), float(msg.q[2]), float(msg.q[3]))
+        w, x, y, z = float(msg.q[0]), float(msg.q[1]), float(msg.q[2]), float(msg.q[3])
+        self.yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+    def _publish_detected_pin(self, x: float, y: float):
+        # Deduplicate within 2.0m
+        for px, py in self.detected_pins:
+            if math.hypot(x - px, y - py) < 2.0:
+                return
+        self.detected_pins.append((x, y))
+
+        pin_array = PoseArray()
+        pin_array.header.stamp = self.get_clock().now().to_msg()
+        pin_array.header.frame_id = "shared_map"
+        for px, py in self.detected_pins:
+            p = Pose()
+            p.position.x = float(px)
+            p.position.y = float(py)
+            p.position.z = 0.0
+            pin_array.poses.append(p)
+
+        self.detected_pins_pub.publish(pin_array)
+        self.get_logger().info(
+            f"🎯 [CAMERA DETECTED] Red target at ({x:.2f}, {y:.2f}) -> /detected_pins"
+        )
 
     def _camera_cb(self, msg: Image):
-        # Camera callback active (ready for image processing / visual trigger)
-        pass
+        # Only pin while hovering (INSPECT). Cruising tilt caused the same red box
+        # to project to two different shared_map positions as it entered/left the frame.
+        if self.current_state != ScoutState.INSPECT:
+            return
+        h = -self.pos_z
+        if h < 2.5:
+            return
+
+        # Gate on nearly-level flight (< ~3.5 deg tilt) to avoid camera/odom lag shifts at low Gazebo RTF
+        w, qx, qy, qz = self.q
+        roll = math.atan2(2.0 * (w * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+        sin_p = max(-1.0, min(1.0, 2.0 * (w * qy - qz * qx)))
+        pitch = math.asin(sin_p)
+        if abs(roll) > 0.06 or abs(pitch) > 0.06:
+            return
+
+        img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
+        hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+
+        # Red wraps around 0 and 180 in OpenCV HSV
+        mask1 = cv2.inRange(hsv, np.array([0, 120, 70]), np.array([10, 255, 255]))
+        mask2 = cv2.inRange(hsv, np.array([170, 120, 70]), np.array([180, 255, 255]))
+        mask = cv2.bitwise_or(mask1, mask2)
+
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        debug_img = img.copy()
+
+        cx, cy, f = 160.0, 120.0, 265.7
+        w, qx, qy, qz = self.q
+        # 3x3 Rotation Matrix R(q): body -> PX4 NED
+        r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
+        r01 = 2.0 * (qx * qy - qz * w)
+        r02 = 2.0 * (qx * qz + qy * w)
+        r10 = 2.0 * (qx * qy + qz * w)
+        r11 = 1.0 - 2.0 * (qx * qx + qz * qz)
+        r12 = 2.0 * (qy * qz - qx * w)
+        r20 = 2.0 * (qx * qz - qy * w)
+        r21 = 2.0 * (qy * qz + qx * w)
+        r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
+
+        for c in contours:
+            if cv2.contourArea(c) < 350:
+                continue
+            M = cv2.moments(c)
+            if M["m00"] == 0:
+                continue
+            u = M["m10"] / M["m00"]
+            v = M["m01"] / M["m00"]
+            if not (25.0 <= u <= 295.0 and 25.0 <= v <= 215.0):
+                continue  # Ignore clipped detections near image edges
+
+            # Draw box + centroid for RViz2 /drone/camera/detections
+            x_b, y_b, w_b, h_b = cv2.boundingRect(c)
+            cv2.rectangle(debug_img, (x_b, y_b), (x_b + w_b, y_b + h_b), (0, 255, 0), 2)
+            cv2.circle(debug_img, (int(u), int(v)), 4, (0, 255, 255), -1)
+
+            # Ray in drone body frame (+X forward, +Y right, +Z down)
+            rx_b = -(v - cy) / f
+            ry_b = (u - cx) / f
+            rz_b = 1.0
+
+            # Rotate ray into PX4 NED world frame
+            rx_n = r00 * rx_b + r01 * ry_b + r02 * rz_b
+            ry_n = r10 * rx_b + r11 * ry_b + r12 * rz_b
+            rz_n = r20 * rx_b + r21 * ry_b + r22 * rz_b
+
+            if rz_n <= 0.2:
+                continue  # Ray pointing near/above horizon
+
+            t = h / rz_n
+            world_x = self.spawn_gazebo_x + (self.pos_y + t * ry_n)
+            world_y = self.spawn_gazebo_y + (self.pos_x + t * rx_n)
+            self._publish_detected_pin(world_x, world_y)
+
+        out_msg = Image()
+        out_msg.header = msg.header
+        out_msg.height = msg.height
+        out_msg.width = msg.width
+        out_msg.encoding = "rgb8"
+        out_msg.step = msg.width * 3
+        out_msg.data = debug_img.tobytes()
+        self.debug_img_pub.publish(out_msg)
 
     def send_cmd(self, command, param1=0.0, param2=0.0):
         cmd = VehicleCommand()
@@ -184,31 +306,49 @@ class AerialScoutNode(Node):
         msg.timestamp = int(self.get_clock().now().nanoseconds / 1000)
         self.offboard_mode_pub.publish(msg)
 
+    def _clamp_to_geofence(self, px4_x: float, px4_y: float, px4_z: float):
+        """Clamp PX4 NED setpoint to the Gazebo ENU imaginary geofence."""
+        gx = self.spawn_gazebo_x + px4_y
+        gy = self.spawn_gazebo_y + px4_x
+        alt = -px4_z
+
+        clamped_gx = max(self.geofence_x_min, min(self.geofence_x_max, gx))
+        clamped_gy = max(self.geofence_y_min, min(self.geofence_y_max, gy))
+        clamped_alt = min(self.geofence_max_alt, alt)
+
+        if (clamped_gx, clamped_gy, clamped_alt) != (gx, gy, alt):
+            self.get_logger().warn(
+                f"🛡️ Geofence clamped setpoint ({gx:.2f}, {gy:.2f}, z={alt:.2f}) -> "
+                f"({clamped_gx:.2f}, {clamped_gy:.2f}, z={clamped_alt:.2f})",
+                throttle_duration_sec=2.0,
+            )
+
+        return (
+            clamped_gy - self.spawn_gazebo_y,
+            clamped_gx - self.spawn_gazebo_x,
+            -clamped_alt,
+        )
+
+    def _is_outside_geofence(self, margin: float = 0.3) -> bool:
+        """Return True if current drone pose exceeds the ENU geofence."""
+        gx = self.spawn_gazebo_x + self.pos_y
+        gy = self.spawn_gazebo_y + self.pos_x
+        alt = -self.pos_z
+        return (
+            gx < self.geofence_x_min - margin
+            or gx > self.geofence_x_max + margin
+            or gy < self.geofence_y_min - margin
+            or gy > self.geofence_y_max + margin
+            or alt > self.geofence_max_alt + margin
+        )
+
     def publish_position_setpoint(self, x, y, z, yaw=0.0):
+        cx, cy, cz = self._clamp_to_geofence(float(x), float(y), float(z))
         sp = TrajectorySetpoint()
-        sp.position = [float(x), float(y), float(z)]
+        sp.position = [float(cx), float(cy), float(cz)]
         sp.yaw = float(yaw)
         sp.timestamp = int(self.get_clock().now().nanoseconds / 1000)
         self.trajectory_pub.publish(sp)
-
-    def _publish_candidate_pin(self, x, y):
-        """Drops a candidate pin onto /candidate_pins for the ground swarm."""
-        pin_pose = Pose()
-        pin_pose.position.x = float(x)
-        pin_pose.position.y = float(y)
-        pin_pose.position.z = 0.0  # Floor target for rovers
-
-        self.published_pins.append(pin_pose)
-
-        pin_array = PoseArray()
-        pin_array.header.stamp = self.get_clock().now().to_msg()
-        pin_array.header.frame_id = "shared_map"
-        pin_array.poses = list(self.published_pins)
-
-        self.candidate_pins_pub.publish(pin_array)
-        self.get_logger().info(
-            f"📍 [AERIAL PIN] Spotted target at ({x:.2f}, {y:.2f})! Dispatched to /candidate_pins."
-        )
 
     def _control_loop(self):
         # 1. Always publish heartbeat
@@ -218,6 +358,17 @@ class AerialScoutNode(Node):
         # Current altitude (positive height above ground)
         current_altitude = -self.pos_z
 
+        # Imaginary Geofence Breach Guard during active flight
+        if (
+            self.current_state in (ScoutState.CRUISE, ScoutState.INSPECT)
+            and self._is_outside_geofence()
+        ):
+            self.get_logger().warn(
+                "🚨 Geofence breached! Aborting tour and returning home.",
+                throttle_duration_sec=2.0,
+            )
+            self.current_state = ScoutState.RETURN_HOME
+
         # -------------------------------------------------------------
         # STATE 0: INIT (Wait 1.5s for DDS stream, then switch to Offboard & Arm)
         # -------------------------------------------------------------
@@ -226,9 +377,7 @@ class AerialScoutNode(Node):
             self.publish_position_setpoint(0.0, 0.0, self.pos_z)
 
             if self.timer_step >= 15:  # 1.5s of stream
-                is_offboard = (
-                    self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
-                )
+                is_offboard = self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
                 is_armed = self.arming_state == VehicleStatus.ARMING_STATE_ARMED
 
                 if is_offboard and is_armed:
@@ -295,12 +444,8 @@ class AerialScoutNode(Node):
             # Hold position rock-solid
             self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
 
-            # After 3 seconds of stable hover
+            # After 3 seconds of stable hover (_camera_cb may publish /detected_pins)
             if time.time() - self.inspect_start_time >= 3.0:
-                # Drop candidate pin in true house map coordinates for the ground team!
-                house_x, house_y = self.house_waypoints[self.current_wp_idx]
-                self._publish_candidate_pin(house_x, house_y)
-
                 # Move to next waypoint or return home
                 self.current_wp_idx += 1
                 if self.current_wp_idx < len(self.waypoints):

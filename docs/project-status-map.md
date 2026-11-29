@@ -82,9 +82,10 @@ flowchart LR
 | Stage 1 | Add 5 Hz RGB cameras to TB3_1, TB3_2, TB3_3 | ✅ Done (Verified in rqt & RViz) |
 | Stage 2 | Simple Drone Model Baseline (`models/quadrotor`) | ✅ Done |
 | Stage 2B | PX4 Aerodynamic SITL Drone + Pygame GTA-5 Teleop | ✅ Done (Verified in Gazebo Garden + ROS 2) |
-| Stage 3 | Aerial Scout Node (`aerial_scout_node.py`) + Downward Camera & `/candidate_pins` | ✅ Complete (Autonomous room tour & pin dispatch verified) |
-| Stage 4 | Hierarchical Goal Assigner (Pin priority + frontier fallback) | ✅ Complete (Pin priority dispatch & clearance verified) |
-| Stage 5 | Unified Multi-Robot Simulation (Air-Ground Swarm in Modern Gazebo) | 🟡 In Progress (Kick-off) |
+| Stage 3 | Aerial Scout Node (`aerial_scout_node.py`) + Downward Camera | ✅ Complete (Autonomous room tour; INSPECT hover) |
+| Stage 4 | Hierarchical Goal Assigner (`/detected_pins` priority + frontier fallback) | ✅ Complete (closest-rover pin dispatch; no `/candidate_pins`) |
+| Stage 5 | Unified Multi-Robot Simulation (Air-Ground Swarm in Modern Gazebo) | 🟡 In Progress |
+| Stage 6 | Camera detection → `/detected_pins` (INSPECT-only) | ✅ Complete (2-tier: detected pins + frontiers) |
 
 📄 **Docs:**
 * [P3-runbook.md](file:///home/pruth/swarm-search/docs/phase3/P3-runbook.md) — complete implementation runbook for Phase 3

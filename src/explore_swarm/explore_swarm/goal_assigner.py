@@ -52,13 +52,12 @@ class GoalAssigner(Node):
         self.get_logger().info("goal_assigner listening on /frontiers")
 
         self.create_subscription(
-            PoseArray, "/candidate_pins", self._on_candidate_pins, 10
+            PoseArray, "/detected_pins", self._on_detected_pins, 10
         )
         self.get_logger().info(
-            "goal_assigner listening on /candidate_pins (Aerial Drone Scout)"
+            "goal_assigner listening on /detected_pins (camera detections; frontiers cover the house)"
         )
-
-        self._candidate_pins = []  # Active pins: [(x, y), ...]
+        self._detected_pins = []  # Camera pins: [(x, y), ...]
         self._cleared_pins = set()  # Set of cleared (x, y) pins
         self._rover_pin_claims = {}  # robot_ns -> (x, y) pin
 
@@ -101,6 +100,8 @@ class GoalAssigner(Node):
         self._stuck_count = {}  # ns -> how many times it has been stuck in a row
         self._visit_counts = {}  # (x, y) -> count of completed visits
         self.create_timer(5.0, self._watchdog)
+        # Pin dispatch must not depend on non-empty /frontiers
+        self.create_timer(1.0, self._dispatch_detected_pins)
 
         self._redirect_goal = {}  # ns -> (pose_robot, goal) to send after cancel
         self._last_redirect = {}  # ns -> sim_time of last redirect (prevents thrashing)
@@ -118,30 +119,98 @@ class GoalAssigner(Node):
             ndimage.distance_transform_edt(~occupied) * msg.info.resolution
         )
 
-    def _on_candidate_pins(self, msg: PoseArray):
-        """Receives target pins spotted by the aerial scout drone."""
+    def _on_detected_pins(self, msg: PoseArray):
+        """Receives target pins detected by the drone camera (INSPECT hover)."""
+        new_pin = False
         for pose in msg.poses:
             pin = (round(pose.position.x, 2), round(pose.position.y, 2))
-            if pin not in self._cleared_pins and pin not in self._candidate_pins:
-                self._candidate_pins.append(pin)
+            if pin not in self._cleared_pins and pin not in self._detected_pins:
+                self._detected_pins.append(pin)
+                new_pin = True
                 self.get_logger().info(
-                    f"🎯 [ASSIGNER] New aerial candidate pin received at {pin}! Active queue: {len(self._candidate_pins)}"
+                    f"🚨 [ASSIGNER] New DETECTED OBJECT pin at {pin}! Queue: {len(self._detected_pins)}"
                 )
+        if new_pin:
+            self._dispatch_detected_pins()
 
     def _check_pin_clearance(self, ns, rx, ry):
-        """Checks if a rover arrived within 0.8m of its claimed candidate pin."""
+        """Checks if a rover arrived within 0.8m of its claimed detected pin."""
         if ns not in self._rover_pin_claims:
             return
         px, py = self._rover_pin_claims[ns]
         dist = math.hypot(rx - px, ry - py)
         if dist <= 0.8:
             self.get_logger().info(
-                f"✅ [PIN CLEARED] {ns} arrived within {dist:.2f}m of pin ({px:.2f}, {py:.2f})! Forward camera verified target."
+                f"✅ [PIN CLEARED] {ns} arrived within {dist:.2f}m of pin ({px:.2f}, {py:.2f})!"
             )
             self._cleared_pins.add((px, py))
-            if (px, py) in self._candidate_pins:
-                self._candidate_pins.remove((px, py))
+            if (px, py) in self._detected_pins:
+                self._detected_pins.remove((px, py))
             del self._rover_pin_claims[ns]
+
+    def _dispatch_detected_pins(self):
+        """Send the closest idle rover to each unclaimed /detected_pins target (no range cap)."""
+        for ns in self.robot_namespaces:
+            try:
+                rx, ry = self._get_robot_pose(ns)
+            except Exception:
+                continue
+            self._check_pin_clearance(ns, rx, ry)
+
+        if not self._detected_pins:
+            return
+
+        idle = []
+        for ns in self.robot_namespaces:
+            if not self._is_idle(ns):
+                continue
+            try:
+                rx, ry = self._get_robot_pose(ns)
+            except Exception:
+                continue
+            idle.append((ns, rx, ry))
+
+        if not idle:
+            return
+
+        claimed = set(self._rover_pin_claims.values())
+        unclaimed = [p for p in self._detected_pins if p not in claimed]
+        if not unclaimed:
+            return
+
+        # Greedy global matching: closest (rover, pin) pairs first
+        pairs = []
+        for ns, rx, ry in idle:
+            for pin in unclaimed:
+                d = math.hypot(pin[0] - rx, pin[1] - ry)
+                pairs.append((d, ns, rx, ry, pin))
+        pairs.sort(key=lambda t: t[0])
+
+        used_robots = set()
+        used_pins = set()
+        for dist, ns, rx, ry, pin in pairs:
+            if ns in used_robots or pin in used_pins:
+                continue
+            if not self._nav_clients[ns].wait_for_server(timeout_sec=0.0):
+                self.get_logger().warn(
+                    f"{ns}: Nav2 not ready for pin dispatch",
+                    throttle_duration_sec=2.0,
+                )
+                continue
+            goal = self._find_goal(pin, (rx, ry)) or pin
+            try:
+                pose_robot = self._transform_pose_to_robot_frame(goal, ns)
+            except Exception as e:
+                self.get_logger().warn(f"Failed to transform pin goal for {ns}: {e}")
+                continue
+            self._rover_pin_claims[ns] = pin
+            self._unassigned_since.pop(ns, None)
+            self.get_logger().info(
+                f"🚨 [DETECTED] Dispatching closest {ns} to {pin} ({dist:.2f}m away)!"
+            )
+            self._send_goal(ns, pose_robot, goal)
+            used_robots.add(ns)
+            used_pins.add(pin)
 
     def _labels_near(self, cell, r=3):
         i, j = cell
@@ -673,43 +742,13 @@ class GoalAssigner(Node):
             except Exception:
                 pass
 
+        # Detected-pin dispatch runs on its own 1 Hz timer (and on new pin msgs).
+        # Skip frontier assignment for rovers already claimed onto a pin this cycle.
         for ns, rx, ry in idle:
-            # 1. Check if this robot has arrived near its claimed pin
-            self._check_pin_clearance(ns, rx, ry)
+            if ns in self._rover_pin_claims:
+                continue
             # -------------------------------------------------------------
-            # PRIORITY 1: Aerial Candidate Pin Dispatch
-            # -------------------------------------------------------------
-            if self._candidate_pins:
-                unclaimed_pins = [
-                    p
-                    for p in self._candidate_pins
-                    if p not in self._rover_pin_claims.values()
-                ]
-                if unclaimed_pins:
-                    # Sort unclaimed pins by distance to this rover
-                    unclaimed_pins.sort(
-                        key=lambda p: (p[0] - rx) ** 2 + (p[1] - ry) ** 2
-                    )
-                    best_pin = unclaimed_pins[0]
-                    pin_dist = math.hypot(best_pin[0] - rx, best_pin[1] - ry)
-
-                    # If within operational reach (< 7.0m)
-                    if pin_dist < 7.0:
-                        goal = self._find_goal(best_pin, (rx, ry)) or best_pin
-                        try:
-                            pose_robot = self._transform_pose_to_robot_frame(goal, ns)
-                            self._rover_pin_claims[ns] = best_pin
-                            self.get_logger().info(
-                                f"🚨 [HIGH PRIORITY] Dispatching {ns} to aerial pin at {best_pin} ({pin_dist:.2f}m away)!"
-                            )
-                            self._send_goal(ns, pose_robot, goal)
-                            continue  # Rover assigned to pin! Move to next idle rover
-                        except Exception as e:
-                            self.get_logger().warn(
-                                f"Failed to transform pin goal for {ns}: {e}"
-                            )
-            # -------------------------------------------------------------
-            # PRIORITY 2: Standard Frontier Exploration (Patterns 1-6)
+            # Frontier exploration (house coverage; pins are higher priority via timer)
             # -------------------------------------------------------------
 
             if not frontiers:

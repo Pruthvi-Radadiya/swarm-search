@@ -4,7 +4,7 @@
 # Phase 3 Stage 3: Aerial Scout & Downward Camera
 
 ### Objective
-Transition from manual keyboard teleoperation to an **autonomous aerial scouting agent**. The drone carries a downward RGB camera in Gazebo Sim, streams frames into ROS 2 via `ros_gz_bridge`, flies an automated waypoint inspection circuit across the house ceiling ($z \approx 1.9\text{m}$), and publishes high-priority search locations onto `/candidate_pins` so our ground TurtleBot swarm can be dispatched to investigate.
+Transition from manual keyboard teleoperation to an **autonomous aerial scouting agent**. The drone carries a downward RGB camera in Gazebo Sim, streams frames into ROS 2 via `ros_gz_bridge`, flies an automated waypoint inspection circuit, and during **INSPECT hover** publishes real camera hits onto `/detected_pins` so the closest ground rover can be dispatched. House coverage remains frontier-driven (`/candidate_pins` tour drops removed as redundant).
 
 ---
 
@@ -13,7 +13,7 @@ Transition from manual keyboard teleoperation to an **autonomous aerial scouting
 - **Model**: `x500_downward_cam` created with downward-facing camera pitched $90^\circ$ ($1.5708$ rad) at $320 \times 240$ @ $5\text{ Hz}$.
 - **Bridge**: `ros_gz_bridge` mapping `/camera` $\rightarrow$ `/drone/camera/image_raw`. Verified at $5\text{ Hz}$.
 - **Node**: [`aerial_scout_node.py`](file:///home/pruth/swarm-search/src/explore_swarm/explore_swarm/aerial_scout_node.py) implementing 5-state autonomous finite state machine (FSM).
-- **Verification**: Drone successfully armed, ascended to $1.9\text{m}$, navigated across 4 room waypoints, dropped pins onto `/candidate_pins`, returned to base, and landed smoothly.
+- **Verification**: Drone armed, climbed to cruise altitude (~3.2 m), flew room waypoints, published `/detected_pins` while hovering over red markers, returned home, and landed.
 
 ---
 
@@ -34,7 +34,7 @@ flowchart TD
 
     subgraph Autonomy["ROS 2 Swarm Autonomy (explore_swarm)"]
         ScoutNode["🧠 aerial_scout_node.py\n1. State Machine (Takeoff -> Tour -> RTL)\n2. Waypoint Sequence\n3. Pin Detector Logic"]
-        Pins["📍 /candidate_pins (PoseArray)\nHigh-value targets spotted from above"]
+        Pins["📍 /detected_pins (PoseArray)\nRed targets seen during INSPECT hover"]
         Assigner["🎯 goal_assigner.py (Stage 4)\nDynamic ground rover dispatch"]
     end
 
@@ -94,7 +94,7 @@ stateDiagram-v2
 ### Concept D: How Candidate Pins are Generated
 1. **Waypoint Inspection**: When the drone reaches a room center waypoint (e.g. Living Room, Bedroom, Kitchen), it hovers for 3 seconds.
 2. **Floor Projection**: Using the drone's current EKF2 estimated pose $(x, y, z)$, the center of the camera frustum projects onto ground plane coordinates $(x, y, 0.0)$.
-3. **Pin Publishing**: The node creates a `geometry_msgs/msg/Pose` at $(x, y, 0.0)$ and publishes it to `/candidate_pins`.
+3. **Pin Publishing**: During INSPECT hover, camera detections project to `shared_map` and publish on `/detected_pins` (not tour waypoint `/candidate_pins`).
 4. In Stage 4, `goal_assigner.py` will catch this pin and command the nearest TurtleBot to navigate there immediately!
 
 ---
@@ -108,7 +108,7 @@ We will complete this together in 4 bite-sized, interactive steps:
 | **Step 1** | Create the `x500_downward_cam` SDF model in Gazebo | Learn Gazebo SDF sensor tags, camera clip limits, FOV, and physical joints |
 | **Step 2** | Install & Configure `ros_gz_bridge` | Understand Gazebo $\leftrightarrow$ ROS 2 topic bridging and inspect the live image in `rqt_image_view` |
 | **Step 3** | Write `aerial_scout_node.py` | Understand PX4 Offboard trajectory setpoints, state machines, and waypoint navigation |
-| **Step 4** | End-to-End Simulation Test | Watch the drone automatically take off, fly the room circuit, and publish `/candidate_pins` |
+| **Step 4** | End-to-End Simulation Test | Watch the drone take off, fly the room circuit, hover-inspect, and publish `/detected_pins` |
 
 ---
 
@@ -129,5 +129,5 @@ We will complete this together in 4 bite-sized, interactive steps:
 - [x] Gazebo model `x500_downward_cam` created and tested with `PX4_GZ_MODEL=x500_downward_cam make px4_sitl gz_x500`.
 - [x] Camera topic bridged into ROS 2 at `/drone/camera/image_raw` using `launch/drone_bridge.launch.py` (verified at 5 Hz).
 - [x] `aerial_scout_node.py` authored, installed in `setup.py`, and verified flying autonomously.
-- [x] `/candidate_pins` publishing active search points for the ground swarm.
+- [x] `/detected_pins` publishing camera detections for the ground swarm (INSPECT-only).
 - [x] Full state machine validated: Arm -> Takeoff 1.9m -> 4 Room Waypoints -> Drop Pins -> Return Home -> Land -> Disarm.
