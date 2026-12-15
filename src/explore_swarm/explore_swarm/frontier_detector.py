@@ -169,13 +169,14 @@ class FrontierDetector(Node):
             m.pose.position.y = y
             m.pose.position.z = 0.5
             m.pose.orientation.w = 1.0
-            m.scale.x = 0.25
-            m.scale.y = 0.25
-            m.scale.z = 0.25
-            m.color.a = 0.75
-            m.color.r = 1.0
-            m.color.g = 0.2
-            m.color.b = 0.0
+            # Visible but secondary to SAR pins (red/orange/green)
+            m.scale.x = 0.16
+            m.scale.y = 0.16
+            m.scale.z = 0.16
+            m.color.a = 0.55
+            m.color.r = 0.15
+            m.color.g = 0.75
+            m.color.b = 0.85
             ma.markers.append(m)
         self.markers_pub.publish(ma)
 

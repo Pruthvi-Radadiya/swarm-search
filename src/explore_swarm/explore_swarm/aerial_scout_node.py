@@ -5,8 +5,8 @@ aerial_scout_node.py - Autonomous Aerial Reconnaissance Scout for Phase 3.
 Responsibilities:
 1. Connects to PX4 Autopilot SITL via ROS 2 DDS (px4_msgs).
 2. Autonomous State Machine: Arm -> Takeoff -> Waypoint Tour -> Hover Inspect -> Return & Land.
-3. During INSPECT hover, detects red targets from /drone/camera/image_raw and publishes
-   /detected_pins (PoseArray in shared_map) for priority ground dispatch.
+3. During CRUISE + INSPECT, detects red/orange targets (tilt gate + edge reject +
+   2-hit time-window), publishes classed /detected_pins (z=1 enemy, z=2 medical).
 4. House coverage remains frontier-driven; tour waypoint pins (/candidate_pins) are not used.
 """
 
@@ -23,6 +23,7 @@ from geometry_msgs.msg import Pose, PoseArray
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
+from visualization_msgs.msg import Marker, MarkerArray
 
 # PX4 uORB message interfaces
 from px4_msgs.msg import (
@@ -31,6 +32,17 @@ from px4_msgs.msg import (
     VehicleCommand,
     VehicleOdometry,
     VehicleStatus,
+)
+
+from explore_swarm.pin_classes import (
+    CLASS_COLOR,
+    MEDICAL,
+    MIN_BLOB_AREA,
+    MIN_MEDICAL_BLOB_AREA,
+    largest_blob,
+    masks_from_hsv,
+    snap_to_world_marker,
+    z_from_class,
 )
 
 
@@ -79,15 +91,23 @@ class AerialScoutNode(Node):
         )
 
         # ------------------------------------------------------------------
-        # Downward Camera & Swarm Perception (/detected_pins only)
+        # Downward Camera & Swarm Perception
         # ------------------------------------------------------------------
         self.camera_sub = self.create_subscription(
             Image, "/drone/camera/image_raw", self._camera_cb, 10
         )
         self.detected_pins_pub = self.create_publisher(PoseArray, "/detected_pins", 10)
+        self.detected_pins_markers_pub = self.create_publisher(
+            MarkerArray, "/detected_pins_markers", 10
+        )
         self.debug_img_pub = self.create_publisher(
             Image, "/drone/camera/detections", 10
         )
+
+        # Stage 7.2/7.5: 2 hits per class within window (not only consecutive frames)
+        self._pending = {}  # cls -> (x, y, count, first_t)
+        self.detect_window_s = 2.0  # tolerate 1-frame gaps from tilt/RTF
+        self.inspect_hover_s = 6.0  # longer hover so open targets get multiple frames
 
         # ------------------------------------------------------------------
         # Drone State Variables
@@ -99,7 +119,7 @@ class AerialScoutNode(Node):
         self.nav_state = 0
         self.arming_state = 0
         self.yaw = 0.0
-        self.detected_pins = []  # List of (x, y) tuples in shared_map
+        self.detected_pins = []  # List of (x, y, cls) in shared_map
         self.q = (1.0, 0.0, 0.0, 0.0)  # (w, x, y, z)
 
         # Flight Parameters
@@ -124,19 +144,20 @@ class AerialScoutNode(Node):
         self.spawn_gazebo_x = 0.5
         self.spawn_gazebo_y = -3.2
 
+        # Tour from RViz /clicked_point (shared_map = Gazebo ENU), plus open-red hovers.
+        # marker_2 stays under NE table — room center WP only (rover finds it in 7.4)
+        # Two WPs on open red so a single-frame miss on the first pass can still pin.
         self.house_waypoints = [
-            (0.88, -0.58),  # 1. Entrance Courtyard (directly above Mailbox)
-            (6.36, -2.73),  # 2. East Dining Area (centered between Cafe Tables)
-            (4.88, 2.93),  # 3. Northeast Kitchen (directly above Marble Table)
-            (1.88, 1.91),  # 4. Northeast Kitchen / Prep Area (directly above Trash Can)
-            (-0.50, 0.80),  # 5. Main Hall / Living Room Center
-            (-2.66, 2.42),  # 6. West-Central Room (directly above Large Wooden Table)
-            (
-                -4.69,
-                4.89,
-            ),  # 7. Northwest Bedroom (directly above Trash Can 0 & Bookshelf)
-            (-6.00, 3.00),  # 8. Northwest Bedroom Main Center
-            (-6.30, -1.50),  # 9. Southwest Storage Room Center
+            (0.88, -0.58),  # 1. Entrance courtyard
+            (6.40, -2.81),  # 2. SE dining (cafe / wooden tables) — user click
+            (5.04, 2.93),  # 3. NE kitchen center (hidden red under table) — user click
+            (1.29, 2.90),  # 4. Dustbin room (TB3_3 spawn area) — user click
+            (-3.20, 1.20),  # 5. Open red marker_1 (south of white table) — aerial detect
+            (-2.90, 1.00),  # 6. Second pass open red (slight offset) — re-detect chance
+            (-2.52, 2.40),  # 7. West-central near white table — user click
+            (-4.43, 4.61),  # 8. NW corner dustbin (same wing) — user click
+            (-6.16, 3.00),  # 9. Orange medical marker_3 room — user click
+            (-6.32, -1.30),  # 10. SW storage — user click
         ]
 
         # ------------------------------------------------------------------
@@ -177,32 +198,90 @@ class AerialScoutNode(Node):
         w, x, y, z = float(msg.q[0]), float(msg.q[1]), float(msg.q[2]), float(msg.q[3])
         self.yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
-    def _publish_detected_pin(self, x: float, y: float):
-        # Deduplicate within 2.0m
-        for px, py in self.detected_pins:
-            if math.hypot(x - px, y - py) < 2.0:
+    def _publish_pin_markers(self):
+        """RViz: red spheres=enemy, orange=medical."""
+        arr = MarkerArray()
+        stamp = self.get_clock().now().to_msg()
+        for i, (px, py, cls) in enumerate(self.detected_pins):
+            m = Marker()
+            m.header.stamp = stamp
+            m.header.frame_id = "shared_map"
+            m.ns = "detected_pins"
+            m.id = i
+            m.type = Marker.SPHERE
+            m.action = Marker.ADD
+            m.pose.position.x = float(px)
+            m.pose.position.y = float(py)
+            m.pose.position.z = 0.15
+            m.pose.orientation.w = 1.0
+            m.scale.x = m.scale.y = m.scale.z = 0.35
+            cr, cg, cb = CLASS_COLOR.get(cls, CLASS_COLOR["enemy"])
+            m.color.r = cr
+            m.color.g = cg
+            m.color.b = cb
+            m.color.a = 0.95
+            m.lifetime.sec = 0
+            arr.markers.append(m)
+        self.detected_pins_markers_pub.publish(arr)
+
+    def _publish_detected_pin(self, x: float, y: float, cls: str):
+        """Only publish if snapped to a known WORLD_MARKER (kills furniture FPs)."""
+        snapped = snap_to_world_marker(x, y, cls)
+        if snapped is None:
+            self.get_logger().info(
+                f"🚫 [REJECT] {cls} blob at ({x:.2f}, {y:.2f}) — no matching "
+                f"world marker within snap range (likely furniture)"
+            )
+            return
+        name, mx, my, cls = snapped
+        for px, py, c in self.detected_pins:
+            if c == cls and math.hypot(mx - px, my - py) < 2.0:
                 return
-        self.detected_pins.append((x, y))
+        self.detected_pins.append((mx, my, cls))
 
         pin_array = PoseArray()
         pin_array.header.stamp = self.get_clock().now().to_msg()
         pin_array.header.frame_id = "shared_map"
-        for px, py in self.detected_pins:
+        for px, py, c in self.detected_pins:
             p = Pose()
             p.position.x = float(px)
             p.position.y = float(py)
-            p.position.z = 0.0
+            p.position.z = z_from_class(c)
             pin_array.poses.append(p)
 
         self.detected_pins_pub.publish(pin_array)
+        self._publish_pin_markers()
         self.get_logger().info(
-            f"🎯 [CAMERA DETECTED] Red target at ({x:.2f}, {y:.2f}) -> /detected_pins"
+            f"🎯 [CAMERA DETECTED] {cls} → {name} ({mx:.2f}, {my:.2f}) -> /detected_pins"
         )
 
+    def _accept_detection_candidate(self, world_x: float, world_y: float, cls: str):
+        """Need 2 hits near the same place within detect_window_s (per class)."""
+        now = time.time()
+        pending = self._pending.get(cls)
+        if pending is None:
+            self._pending[cls] = (world_x, world_y, 1, now)
+            return
+        px, py, count, first_t = pending
+        if now - first_t > self.detect_window_s:
+            self._pending[cls] = (world_x, world_y, 1, now)
+            return
+        if math.hypot(world_x - px, world_y - py) < 1.0:
+            count += 1
+            if count >= 2:
+                mid_x = 0.5 * (px + world_x)
+                mid_y = 0.5 * (py + world_y)
+                self._publish_detected_pin(mid_x, mid_y, cls)
+                del self._pending[cls]
+            else:
+                self._pending[cls] = (px, py, count, first_t)
+        else:
+            self._pending[cls] = (world_x, world_y, 1, now)
+
     def _camera_cb(self, msg: Image):
-        # Only pin while hovering (INSPECT). Cruising tilt caused the same red box
-        # to project to two different shared_map positions as it entered/left the frame.
-        if self.current_state != ScoutState.INSPECT:
+        # Stage 7.2: detect in CRUISE + INSPECT. Edge reject + 2-hit time-window
+        # confirm + tilt gate (strict center cyan gate removed — blocked real dets).
+        if self.current_state not in (ScoutState.CRUISE, ScoutState.INSPECT):
             return
         h = -self.pos_z
         if h < 2.5:
@@ -218,16 +297,10 @@ class AerialScoutNode(Node):
 
         img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
         hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
-
-        # Red wraps around 0 and 180 in OpenCV HSV
-        mask1 = cv2.inRange(hsv, np.array([0, 120, 70]), np.array([10, 255, 255]))
-        mask2 = cv2.inRange(hsv, np.array([170, 120, 70]), np.array([180, 255, 255]))
-        mask = cv2.bitwise_or(mask1, mask2)
-
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         debug_img = img.copy()
 
         cx, cy, f = 160.0, 120.0, 265.7
+
         w, qx, qy, qz = self.q
         # 3x3 Rotation Matrix R(q): body -> PX4 NED
         r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
@@ -240,39 +313,38 @@ class AerialScoutNode(Node):
         r21 = 2.0 * (qy * qz + qx * w)
         r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
 
-        for c in contours:
-            if cv2.contourArea(c) < 350:
+        for cls, mask in masks_from_hsv(hsv).items():
+            need = MIN_MEDICAL_BLOB_AREA if cls == MEDICAL else MIN_BLOB_AREA
+            blob = largest_blob(mask, need)
+            if blob is None:
                 continue
-            M = cv2.moments(c)
-            if M["m00"] == 0:
-                continue
-            u = M["m10"] / M["m00"]
-            v = M["m01"] / M["m00"]
+            _area, u, v, (x_b, y_b, w_b, h_b) = blob
             if not (25.0 <= u <= 295.0 and 25.0 <= v <= 215.0):
-                continue  # Ignore clipped detections near image edges
+                continue
 
-            # Draw box + centroid for RViz2 /drone/camera/detections
-            x_b, y_b, w_b, h_b = cv2.boundingRect(c)
-            cv2.rectangle(debug_img, (x_b, y_b), (x_b + w_b, y_b + h_b), (0, 255, 0), 2)
+            cr, cg, cb = CLASS_COLOR[cls]
+            cv2.rectangle(
+                debug_img,
+                (x_b, y_b),
+                (x_b + w_b, y_b + h_b),
+                (int(cr * 255), int(cg * 255), int(cb * 255)),
+                2,
+            )
             cv2.circle(debug_img, (int(u), int(v)), 4, (0, 255, 255), -1)
 
-            # Ray in drone body frame (+X forward, +Y right, +Z down)
             rx_b = -(v - cy) / f
             ry_b = (u - cx) / f
             rz_b = 1.0
-
-            # Rotate ray into PX4 NED world frame
             rx_n = r00 * rx_b + r01 * ry_b + r02 * rz_b
             ry_n = r10 * rx_b + r11 * ry_b + r12 * rz_b
             rz_n = r20 * rx_b + r21 * ry_b + r22 * rz_b
-
             if rz_n <= 0.2:
-                continue  # Ray pointing near/above horizon
+                continue
 
             t = h / rz_n
             world_x = self.spawn_gazebo_x + (self.pos_y + t * ry_n)
             world_y = self.spawn_gazebo_y + (self.pos_x + t * rx_n)
-            self._publish_detected_pin(world_x, world_y)
+            self._accept_detection_candidate(world_x, world_y, cls)
 
         out_msg = Image()
         out_msg.header = msg.header
@@ -437,15 +509,15 @@ class AerialScoutNode(Node):
                 self.current_state = ScoutState.INSPECT
 
         # -------------------------------------------------------------
-        # STATE 3: INSPECT (Hover for 3s, drop Candidate Pin)
+        # STATE 3: INSPECT (Hover; camera may pin while level)
         # -------------------------------------------------------------
         elif self.current_state == ScoutState.INSPECT:
             target_x, target_y = self.waypoints[self.current_wp_idx]
             # Hold position rock-solid
             self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
 
-            # After 3 seconds of stable hover (_camera_cb may publish /detected_pins)
-            if time.time() - self.inspect_start_time >= 3.0:
+            # Longer hover → more frames for time-window red confirm
+            if time.time() - self.inspect_start_time >= self.inspect_hover_s:
                 # Move to next waypoint or return home
                 self.current_wp_idx += 1
                 if self.current_wp_idx < len(self.waypoints):

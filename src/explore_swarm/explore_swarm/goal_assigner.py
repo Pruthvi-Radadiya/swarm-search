@@ -19,6 +19,8 @@ from scipy import ndimage
 from tf2_geometry_msgs import do_transform_pose
 from tf2_ros import Buffer, TransformListener
 
+from explore_swarm.pin_classes import ROLE_ROVER, ROVER_ROLE, class_from_z
+
 MIN_GOAL_DIST = 0.5  # meters
 OCCUPIED_THRESH = 50
 
@@ -55,11 +57,19 @@ class GoalAssigner(Node):
             PoseArray, "/detected_pins", self._on_detected_pins, 10
         )
         self.get_logger().info(
-            "goal_assigner listening on /detected_pins (camera detections; frontiers cover the house)"
+            "goal_assigner listening on /detected_pins "
+            "(z=1 enemy→TB3_1, z=2 medical→TB3_2; TB3_3 frontiers only)"
         )
-        self._detected_pins = []  # Camera pins: [(x, y), ...]
-        self._cleared_pins = set()  # Set of cleared (x, y) pins
-        self._rover_pin_claims = {}  # robot_ns -> (x, y) pin
+        self.create_subscription(
+            PoseStamped, "/target_confirmed", self._on_target_confirmed, 10
+        )
+        self.get_logger().info(
+            "goal_assigner listening on /target_confirmed (rover vision)"
+        )
+        self._detected_pins = []  # [(x, y, cls), ...]
+        self._cleared_pins = set()  # cleared (x, y) rounded
+        self._rover_pin_claims = {}  # robot_ns -> (x, y, cls)
+        self._pending_pin_goal = {}  # ns -> (pose_robot, goal_xy) after cancel
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -120,36 +130,70 @@ class GoalAssigner(Node):
         )
 
     def _on_detected_pins(self, msg: PoseArray):
-        """Receives target pins detected by the drone camera (INSPECT hover)."""
+        """Classed pins: z=1 enemy, z=2 medical (drone or rover discover)."""
         new_pin = False
         for pose in msg.poses:
-            pin = (round(pose.position.x, 2), round(pose.position.y, 2))
-            if pin not in self._cleared_pins and pin not in self._detected_pins:
-                self._detected_pins.append(pin)
-                new_pin = True
-                self.get_logger().info(
-                    f"🚨 [ASSIGNER] New DETECTED OBJECT pin at {pin}! Queue: {len(self._detected_pins)}"
-                )
+            xy = (round(pose.position.x, 2), round(pose.position.y, 2))
+            cls = class_from_z(pose.position.z)
+            if xy in self._cleared_pins:
+                continue
+            if any(
+                math.hypot(xy[0] - px, xy[1] - py) < 1.5
+                for px, py, _ in self._detected_pins
+            ):
+                continue
+            pin = (xy[0], xy[1], cls)
+            self._detected_pins.append(pin)
+            new_pin = True
+            self.get_logger().info(
+                f"🚨 [ASSIGNER] New {cls} pin at {xy}! Queue: {len(self._detected_pins)}"
+            )
         if new_pin:
             self._dispatch_detected_pins()
 
+    def _clear_pin_at(self, x: float, y: float, reason: str):
+        """Remove pin from queues/claims (match within 1.5 m)."""
+        match = None
+        for px, py, cls in list(self._detected_pins):
+            if math.hypot(x - px, y - py) < 1.5:
+                match = (px, py, cls)
+                break
+        if match is None:
+            match = (round(x, 2), round(y, 2), "enemy")
+        self._cleared_pins.add((round(match[0], 2), round(match[1], 2)))
+        self._detected_pins = [
+            p
+            for p in self._detected_pins
+            if math.hypot(p[0] - match[0], p[1] - match[1]) >= 1.5
+        ]
+        for ns, claim in list(self._rover_pin_claims.items()):
+            if math.hypot(claim[0] - match[0], claim[1] - match[1]) < 1.5:
+                del self._rover_pin_claims[ns]
+        self.get_logger().info(
+            f"✅ [PIN CLEARED] ({match[0]:.2f}, {match[1]:.2f}) {match[2]} via {reason}"
+        )
+        # Immediately send role rover to the next queued pin of that class (if any)
+        self._dispatch_detected_pins()
+
+    def _on_target_confirmed(self, msg: PoseStamped):
+        """Role rover confirmed target near a pin."""
+        x = float(msg.pose.position.x)
+        y = float(msg.pose.position.y)
+        self._clear_pin_at(x, y, "rover vision /target_confirmed")
+
     def _check_pin_clearance(self, ns, rx, ry):
-        """Checks if a rover arrived within 0.8m of its claimed detected pin."""
+        """Fallback: clear if role rover sits within 0.8m of claim."""
         if ns not in self._rover_pin_claims:
             return
-        px, py = self._rover_pin_claims[ns]
+        px, py, cls = self._rover_pin_claims[ns]
+        if ROVER_ROLE.get(ns) != cls:
+            return
         dist = math.hypot(rx - px, ry - py)
         if dist <= 0.8:
-            self.get_logger().info(
-                f"✅ [PIN CLEARED] {ns} arrived within {dist:.2f}m of pin ({px:.2f}, {py:.2f})!"
-            )
-            self._cleared_pins.add((px, py))
-            if (px, py) in self._detected_pins:
-                self._detected_pins.remove((px, py))
-            del self._rover_pin_claims[ns]
+            self._clear_pin_at(px, py, f"{ns} distance fallback ≤0.8m")
 
     def _dispatch_detected_pins(self):
-        """Send the closest idle rover to each unclaimed /detected_pins target (no range cap)."""
+        """Pins preempt frontiers: cancel current Nav2 goal and go to role pin ASAP."""
         for ns in self.robot_namespaces:
             try:
                 rx, ry = self._get_robot_pose(ns)
@@ -160,57 +204,57 @@ class GoalAssigner(Node):
         if not self._detected_pins:
             return
 
-        idle = []
-        for ns in self.robot_namespaces:
-            if not self._is_idle(ns):
-                continue
-            try:
-                rx, ry = self._get_robot_pose(ns)
-            except Exception:
-                continue
-            idle.append((ns, rx, ry))
-
-        if not idle:
-            return
-
         claimed = set(self._rover_pin_claims.values())
         unclaimed = [p for p in self._detected_pins if p not in claimed]
         if not unclaimed:
             return
 
-        # Greedy global matching: closest (rover, pin) pairs first
-        pairs = []
-        for ns, rx, ry in idle:
-            for pin in unclaimed:
-                d = math.hypot(pin[0] - rx, pin[1] - ry)
-                pairs.append((d, ns, rx, ry, pin))
-        pairs.sort(key=lambda t: t[0])
-
-        used_robots = set()
-        used_pins = set()
-        for dist, ns, rx, ry, pin in pairs:
-            if ns in used_robots or pin in used_pins:
+        for pin in unclaimed:
+            px, py, cls = pin
+            ns = ROLE_ROVER.get(cls)
+            if ns is None:
+                continue
+            if ns in self._rover_pin_claims:
+                continue  # already en route / waiting on a pin
+            if ns in self._pending_pin_goal:
+                continue  # cancel in flight for a pin
+            try:
+                rx, ry = self._get_robot_pose(ns)
+            except Exception:
                 continue
             if not self._nav_clients[ns].wait_for_server(timeout_sec=0.0):
                 self.get_logger().warn(
-                    f"{ns}: Nav2 not ready for pin dispatch",
+                    f"{ns}: Nav2 not ready for {cls} pin",
                     throttle_duration_sec=2.0,
                 )
                 continue
-            goal = self._find_goal(pin, (rx, ry)) or pin
+            goal_xy = (px, py)
+            goal = self._find_goal(goal_xy, (rx, ry)) or goal_xy
             try:
                 pose_robot = self._transform_pose_to_robot_frame(goal, ns)
             except Exception as e:
                 self.get_logger().warn(f"Failed to transform pin goal for {ns}: {e}")
                 continue
+
             self._rover_pin_claims[ns] = pin
             self._unassigned_since.pop(ns, None)
+            self._redirect_goal.pop(ns, None)  # kill frontier redirect
+            dist = math.hypot(px - rx, py - ry)
             self.get_logger().info(
-                f"🚨 [DETECTED] Dispatching closest {ns} to {pin} ({dist:.2f}m away)!"
+                f"🚨 [DETECTED] PRIORITY pin → {ns} ({cls}) to ({px:.2f}, {py:.2f}) "
+                f"({dist:.2f}m) — preempting frontiers"
             )
-            self._send_goal(ns, pose_robot, goal)
-            used_robots.add(ns)
-            used_pins.add(pin)
+
+            handle = self._goal_handles.get(ns)
+            if self._is_idle(ns) or handle is None:
+                self._send_goal(ns, pose_robot, goal)
+            else:
+                # Cancel frontier (or other) goal; _on_result sends the pin next
+                self._pending_pin_goal[ns] = (pose_robot, goal)
+                self.get_logger().info(
+                    f"{ns}: cancelling current goal for {cls} pin preempt"
+                )
+                handle.cancel_goal_async()
 
     def _labels_near(self, cell, r=3):
         i, j = cell
@@ -422,6 +466,34 @@ class GoalAssigner(Node):
 
         status = future.result().status
         now = self._now()
+
+        # Highest priority: finish pin preempt after cancelling a frontier goal
+        pin_goal = self._pending_pin_goal.pop(ns, None)
+        if pin_goal is not None:
+            pose_robot, goal_xy = pin_goal
+            self.get_logger().info(
+                f"{ns}: pin preempt executing ({goal_xy[0]:.2f},{goal_xy[1]:.2f})"
+            )
+            self._send_goal(ns, pose_robot, goal_xy)
+            return
+
+        # Pin claim active: do not frontier-redirect or blacklist the pin
+        if ns in self._rover_pin_claims:
+            self._redirect_goal.pop(ns, None)
+            self._busy[ns] = False
+            self._cooldown_until[ns] = now + 0.1
+            if status == 4:
+                self.get_logger().info(
+                    f"{ns}: arrived near pin — holding for vision confirm (no frontier)"
+                )
+                return
+            # Aborted/cancelled en route — release claim and re-dispatch pin ASAP
+            pin = self._rover_pin_claims.pop(ns, None)
+            self.get_logger().info(
+                f"{ns}: pin nav status={status}; re-dispatching {pin}"
+            )
+            self._dispatch_detected_pins()
+            return
 
         new_goal = self._redirect_goal.pop(ns, None)
         if new_goal is not None:
@@ -664,6 +736,9 @@ class GoalAssigner(Node):
 
         for ns in self.robot_namespaces:
             if not self._busy.get(ns, False):
+                continue
+            # Enemy/medical pins beat frontiers — never redirect away from a pin
+            if ns in self._rover_pin_claims or ns in self._pending_pin_goal:
                 continue
             if ns in self._redirect_goal:
                 continue  # already redirecting
