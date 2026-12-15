@@ -1,3 +1,7 @@
+# Nav2 params shared by every rover (TB3_1..3, Phase 2 and Phase 3).
+# <robot_ns> is replaced with the rover namespace at launch time by
+# launch/common/nav2_tb3.launch.py (via explore_swarm.launch_utils).
+
 amcl:
   ros__parameters:
     alpha1: 0.2
@@ -5,12 +9,12 @@ amcl:
     alpha3: 0.2
     alpha4: 0.2
     alpha5: 0.2
-    base_frame_id: "TB3_3/base_footprint"
+    base_frame_id: "<robot_ns>/base_footprint"
     beam_skip_distance: 0.5
     beam_skip_error_threshold: 0.9
     beam_skip_threshold: 0.3
     do_beamskip: false
-    global_frame_id: "TB3_3/map"
+    global_frame_id: "<robot_ns>/map"
     lambda_short: 0.1
     laser_likelihood_max_dist: 2.0
     laser_max_range: 100.0
@@ -19,7 +23,7 @@ amcl:
     max_beams: 60
     max_particles: 2000
     min_particles: 500
-    odom_frame_id: "TB3_3/odom"
+    odom_frame_id: "<robot_ns>/odom"
     pf_err: 0.05
     pf_z: 0.99
     recovery_alpha_fast: 0.0
@@ -50,8 +54,8 @@ amcl:
 bt_navigator:
   ros__parameters:
     use_sim_time: True
-    global_frame: TB3_3/map
-    robot_base_frame: TB3_3/base_footprint
+    global_frame: <robot_ns>/map
+    robot_base_frame: <robot_ns>/base_footprint
     transform_tolerance: 1.5
     filter_duration: 0.3
     default_nav_to_pose_bt_xml: "$(find-pkg-share nav2_bt_navigator)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml" # behavior trees location.
@@ -153,8 +157,8 @@ local_costmap:
       update_frequency: 5.0
       publish_frequency: 2.0
       transform_tolerance: 1.5
-      global_frame: TB3_3/odom
-      robot_base_frame: TB3_3/base_footprint
+      global_frame: <robot_ns>/odom
+      robot_base_frame: <robot_ns>/base_footprint
       rolling_window: true
       width: 3
       height: 3
@@ -170,7 +174,7 @@ local_costmap:
         enabled: true
         observation_sources: scan
         scan:
-          topic: /TB3_3/scan
+          topic: /<robot_ns>/scan
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -186,7 +190,7 @@ local_costmap:
         mark_threshold: 0
         observation_sources: scan
         scan:
-          topic: /TB3_3/scan
+          topic: /<robot_ns>/scan
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -205,8 +209,8 @@ global_costmap:
       use_sim_time: True
       update_frequency: 1.0
       publish_frequency: 1.0
-      global_frame: TB3_3/map
-      robot_base_frame: TB3_3/base_footprint
+      global_frame: <robot_ns>/map
+      robot_base_frame: <robot_ns>/base_footprint
       transform_tolerance: 1.5
       robot_radius: 0.13
       resolution: 0.05
@@ -217,7 +221,7 @@ global_costmap:
         enabled: true
         observation_sources: scan
         scan:
-          topic: /TB3_3/scan
+          topic: /<robot_ns>/scan
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -237,7 +241,7 @@ global_costmap:
         mark_threshold: 0
         observation_sources: scan
         scan:
-          topic: /TB3_3/scan
+          topic: /<robot_ns>/scan
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -248,7 +252,7 @@ global_costmap:
           obstacle_min_range: 0.0
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
-        map_topic: /TB3_3/shared_local
+        map_topic: /<robot_ns>/shared_local
         map_subscribe_transient_local: true
         transform_tolerance: 1.5
       inflation_layer:
@@ -297,9 +301,9 @@ behavior_server:
       plugin: "nav2_behaviors/Wait" # In Iron and older versions, "/" was used instead of "::"
     assisted_teleop:
       plugin: "nav2_behaviors/AssistedTeleop" # In Iron and older versions, "/" was used instead of "::"
-    local_frame: TB3_3/odom
-    global_frame: TB3_3/map
-    robot_base_frame: TB3_3/base_footprint
+    local_frame: <robot_ns>/odom
+    global_frame: <robot_ns>/map
+    robot_base_frame: <robot_ns>/base_footprint
     transform_timeout: 1.5
     simulate_ahead_time: 2.0
     max_rotational_vel: 1.0
@@ -319,8 +323,8 @@ waypoint_follower:
 
 collision_monitor:
   ros__parameters:
-    base_frame_id: "TB3_3/base_footprint"
-    odom_frame_id: "TB3_3/odom"
+    base_frame_id: "<robot_ns>/base_footprint"
+    odom_frame_id: "<robot_ns>/odom"
     cmd_vel_in_topic: "cmd_vel_smoothed"
     cmd_vel_out_topic: "cmd_vel"
     state_topic: "collision_monitor_state"

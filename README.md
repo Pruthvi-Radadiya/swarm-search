@@ -349,8 +349,8 @@ swarm-search/
 │   └── phase3/             # ros_gz bridge, SLAM + Nav2 for all 3 rovers
 ├── models/                 # mini_rover (×3 namespaced SDFs), x500_downward_cam, house, burger
 ├── worlds/                 # house_garden.sdf (Phase 3), turtlebot3_house.world (Phase 2)
-├── nav2_params/            # Per-robot Nav2 configs
-├── slam_params/            # Per-robot SLAM configs
+├── nav2_params/            # Shared Nav2 config (<robot_ns> filled in per rover at launch)
+├── slam_params/            # Shared slam_toolbox config (<robot_ns> filled in per rover)
 ├── analysis/               # Coverage logger, CSV logs, plotting scripts
 ├── maps/                   # Saved team maps
 └── archive/                # Early PyBullet prototype
@@ -484,25 +484,25 @@ ros2 launch ~/swarm-search/launch/phase2/multi_robot_spawn.launch.py use_sim_tim
 ##### T1–T3 — SLAM (One per Robot)
 ```bash
 # T1
-ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_1.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true
 
 # T2
-ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_2.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true
 
 # T3
-ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_3.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true
 ```
 
 ##### T4–T6 — Nav2 (Start after SLAM map TFs appear)
 ```bash
 # T4
-ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_1.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true
 
 # T5
-ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_2.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true
 
 # T6
-ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_3.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true
 ```
 
 ##### T7 — Real-Time Map Fusion

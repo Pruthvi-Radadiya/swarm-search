@@ -15,7 +15,9 @@ from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 
-ROBOTS = ["TB3_1", "TB3_2", "TB3_3"]
+from explore_swarm.scenario import load_scenario
+
+ROBOTS = load_scenario().rover_names
 NAV2_FIRST_DELAY_S = 5.0  # let all SLAM nodes come up before any Nav2
 NAV2_STAGGER_S = 5.0  # gap between each rover's Nav2 start
 
@@ -26,17 +28,9 @@ def generate_launch_description():
     slam_launch = os.path.join(ws_dir, "launch", "common", "slam_tb3.launch.py")
     nav2_launch = os.path.join(ws_dir, "launch", "common", "nav2_tb3.launch.py")
 
-    slam_params = {
-        "TB3_1": os.path.join(ws_dir, "slam_params", "mapper_params_tb3_1.yaml"),
-        "TB3_2": os.path.join(ws_dir, "slam_params", "mapper_params_tb3_2.yaml"),
-        "TB3_3": os.path.join(ws_dir, "slam_params", "mapper_params_tb3_3.yaml"),
-    }
-
-    nav2_params = {
-        "TB3_1": os.path.join(ws_dir, "nav2_params", "burger_tb3_1.yaml"),
-        "TB3_2": os.path.join(ws_dir, "nav2_params", "burger_tb3_2.yaml"),
-        "TB3_3": os.path.join(ws_dir, "nav2_params", "burger_tb3_3.yaml"),
-    }
+    # One shared template per stack; <robot_ns> is filled in per rover
+    slam_params = os.path.join(ws_dir, "slam_params", "slam_rover.yaml")
+    nav2_params = os.path.join(ws_dir, "nav2_params", "nav2_rover.yaml")
 
     actions = []
 
@@ -48,7 +42,7 @@ def generate_launch_description():
                 launch_arguments={
                     "robot_ns": robot,
                     "use_sim_time": "true",
-                    "slam_params_file": slam_params[robot],
+                    "slam_params_file": slam_params,
                 }.items(),
             )
         )
@@ -64,7 +58,7 @@ def generate_launch_description():
                         launch_arguments={
                             "robot_ns": robot,
                             "use_sim_time": "true",
-                            "params_file": nav2_params[robot],
+                            "params_file": nav2_params,
                         }.items(),
                     )
                 ],

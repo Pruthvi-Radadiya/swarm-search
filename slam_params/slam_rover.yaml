@@ -1,3 +1,7 @@
+# slam_toolbox params shared by every rover (TB3_1..3, Phase 2 and Phase 3).
+# <robot_ns> is replaced with the rover namespace at launch time by
+# launch/common/slam_tb3.launch.py (via explore_swarm.launch_utils).
+
 /**:
   ros__parameters:
 
@@ -10,10 +14,10 @@
     ceres_loss_function: None
 
     # ROS Parameters
-    odom_frame: TB3_1/odom
-    map_frame: TB3_1/map
-    base_frame: TB3_1/base_footprint
-    scan_topic: /TB3_1/scan
+    odom_frame: <robot_ns>/odom
+    map_frame: <robot_ns>/map
+    base_frame: <robot_ns>/base_footprint
+    scan_topic: /<robot_ns>/scan
     use_map_saver: true
     mode: mapping #localization
 
