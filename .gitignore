@@ -12,6 +12,9 @@ __pycache__/
 *.swp
 .DS_Store
 
+# Local notes (design docs, runbooks — kept off GitHub)
+docs/
+
 # AI assistant / tool config (local only)
 CLAUDE.md
 CLAUDE.local.md
