@@ -1,22 +1,384 @@
-# Swarm Search — Autonomous Multi-Robot Search & Rescue (ROS 2 Humble)
+# Swarm Search — Heterogeneous Air-Ground Search & Rescue Swarm (ROS 2 Humble)
 
 [![LinkedIn Demo Video](https://img.shields.io/badge/LinkedIn-Watch_3--Robot_Demo_Video-0A66C2?style=for-the-badge&logo=linkedin)](https://lnkd.in/p/exMaFqmE)
 [![ROS 2 Humble](https://img.shields.io/badge/ROS_2-Humble-22314E?style=for-the-badge&logo=ros)](https://docs.ros.org/en/humble/)
-[![Gazebo Classic](https://img.shields.io/badge/Gazebo-Classic_11-F58220?style=for-the-badge)](http://gazebosim.org/)
+[![PX4 SITL](https://img.shields.io/badge/PX4-SITL_Offboard-1E90FF?style=for-the-badge)](https://docs.px4.io/main/en/ros2/)
+[![Gazebo Sim](https://img.shields.io/badge/Gazebo-Sim_(Garden)-F58220?style=for-the-badge)](https://gazebosim.org/)
+[![Nav2](https://img.shields.io/badge/Nav2-SLAM_Toolbox-2E8B57?style=for-the-badge)](https://navigation.ros.org/)
+[![OpenCV](https://img.shields.io/badge/OpenCV-HSV_Vision-5C3EE8?style=for-the-badge&logo=opencv)](https://opencv.org/)
 
-> 🎬 **Demonstration Video**: [Watch 3 autonomous TurtleBots map the house world concurrently on LinkedIn](https://lnkd.in/p/exMaFqmE).
+A simulated search-and-rescue team of **one autonomous PX4 drone and three ground rovers** that work together to map an unknown house, find colored targets and confirm each one with the right rover.
 
-Autonomous indoor multi-robot exploration in Gazebo Classic: **three TurtleBot3 Burgers** concurrently run online SLAM and Nav2, merge local laser scans into a unified real-time team occupancy grid (`/shared_map`), and **autonomously map complex multi-room environments** (`turtlebot3_house`) using cluster-based frontier detection and intelligent coordinated goal assignment.
+- **The drone** flies a room-by-room tour under PX4 offboard control. Its downward camera spots targets on open floor, and the node projects each detection from pixels to world coordinates.
+- **The rovers** each run their own SLAM and Nav2 stack. They share a merged team map and split up the remaining unexplored space (frontiers) between them.
+- **A central coordinator** sends each target to the rover with the matching role. That rover drives up, confirms the target with its own camera, and the target turns **green** in Gazebo.
 
-Coverage of the environment is tracked and logged over time for quantitative benchmarking.
+| | Phase 3 (current) — Air-ground swarm | Phase 2 (complete) — Ground exploration swarm |
+|---|---|---|
+| **Robots** | 1× PX4 x500 quadrotor + 3× custom mini-rovers | 3× TurtleBot3 Burger |
+| **Simulator** | Gazebo Sim (Garden), `house_garden.sdf` | Gazebo Classic 11, `turtlebot3_house` |
+| **Perception** | Downward drone camera + forward rover cameras (OpenCV HSV) | 2D LiDAR only |
+| **Mission** | Explore + detect + role-based dispatch + ground confirmation | Cooperative multi-room mapping |
+| **Demo** | *Recording in progress* | [▶ LinkedIn video](https://lnkd.in/p/exMaFqmE) |
+
+<!--
+  PHASE 3 HERO MEDIA — uncomment once captured (suggested: a 10–15 s GIF of drone + rovers in Gazebo next to RViz).
+  Save as media/phase3/hero.gif
+
+<p align="center">
+  <img src="media/phase3/hero.gif" width="900" alt="Drone and three rovers exploring the house; targets turn green after rover confirmation">
+</p>
+-->
 
 ---
 
-## Key Highlights & Innovations
+## Phase 3 — Heterogeneous Air-Ground Swarm
+
+### The mission
+
+1. **Explore:** three rovers map the house together and keep pushing into unexplored space.
+2. **Scout from above:** the drone takes off outside the house, flies a 10-waypoint tour of the rooms at 3.2 m and hovers over each room to inspect it.
+3. **Detect:** the drone and every rover camera look for two target classes. **Red = enemy** and **orange = medical**.
+4. **Dispatch by role:** each detection becomes a classed pin. The coordinator **preempts** the right rover's current exploration goal and sends it to the pin.
+   - `TB3_1` (red chassis) handles **enemy** pins.
+   - `TB3_2` (orange chassis) handles **medical** pins.
+   - `TB3_3` (blue) never takes pins and **keeps mapping**.
+5. **Confirm on the ground:** a target counts as handled only when the role rover is **within 1.0 m and sees the matching color**. The marker is then recolored **green** in Gazebo, and the rover takes its next pin or returns to exploring.
+
+A target under a table can't be seen from the air. Rovers still **discover it on their own** with their forward cameras, and the same dispatch-and-confirm cycle follows.
+
+### System architecture
+
+```mermaid
+flowchart LR
+    subgraph SIM["Gazebo Sim — house_garden.sdf"]
+        DRONE["🚁 x500 + downward cam"]
+        R1["🤖 TB3_1 · enemy role"]
+        R2["🤖 TB3_2 · medical role"]
+        R3["🤖 TB3_3 · mapper"]
+        MK["🎯 target markers<br/>red / orange → green"]
+    end
+
+    subgraph MW["Middleware"]
+        PX4["PX4 SITL autopilot"]
+        XRCE["Micro XRCE-DDS Agent<br/>/fmu/in · /fmu/out"]
+        BR["ros_gz_bridge<br/>clock · scans · odom · cmd_vel · 4 cameras"]
+    end
+
+    subgraph ROS["ROS 2 Humble autonomy"]
+        SLAM["3× slam_toolbox"]
+        NAV["3× Nav2"]
+        MERGE["merge_node<br/>/shared_map"]
+        FD["frontier_detector<br/>/frontiers"]
+        SCOUT["aerial_scout_node<br/>offboard FSM + vision"]
+        RV["rover_vision_node<br/>discover · face/spin · confirm"]
+        GA["goal_assigner<br/>pins ≻ frontiers"]
+    end
+
+    DRONE <--> PX4 <--> XRCE <--> SCOUT
+    R1 & R2 & R3 <--> BR
+    DRONE -->|"camera"| BR
+    BR --> SLAM --> MERGE --> FD --> GA
+    BR -->|"/drone/camera/image_raw"| SCOUT
+    BR -->|"/TB3_*/camera/image_raw"| RV
+    SCOUT -->|"/detected_pins"| GA
+    RV -->|"/detected_pins, /target_confirmed"| GA
+    GA -->|"NavigateToPose"| NAV
+    NAV -->|"cmd_vel"| BR
+    RV -.->|"gz service: recolor"| MK
+```
+
+### Mission sequence (one target)
+
+```mermaid
+sequenceDiagram
+    participant D as Drone (aerial_scout_node)
+    participant A as goal_assigner
+    participant R as Role rover (Nav2)
+    participant V as rover_vision_node
+    participant G as Gazebo
+
+    D->>D: CRUISE / INSPECT hover over room
+    D->>D: HSV blob → pixel ray → world (x, y)<br/>2 hits within 2 s, snap to known marker
+    D->>A: /detected_pins (z = 1 enemy | 2 medical)
+    A->>R: cancel frontier goal → NavigateToPose(pin)
+    R->>V: arrives ≤ 1.3 m, color not in view
+    V->>R: face pin, then slow spin (≤ 12 s)
+    V->>V: matching color seen at ≤ 1.0 m
+    V->>A: /target_confirmed
+    V->>G: recolor marker → green
+    A->>R: next same-role pin, else back to frontiers
+```
+
+<!--
+  SCREENSHOT GRID — uncomment rows as images are added under media/phase3/
+
+| Gazebo: full swarm in house_garden | RViz: shared map, frontiers & pins |
+|:---:|:---:|
+| <img src="media/phase3/gazebo_overview.png" width="440"> | <img src="media/phase3/rviz_shared_map.png" width="440"> |
+| **Drone camera: live detection boxes** | **Rover confirm: marker turns green** |
+| <img src="media/phase3/drone_detection.png" width="440"> | <img src="media/phase3/confirm_green.png" width="440"> |
+| **Under-table target found by a rover** | **Role dispatch: TB3_1 → enemy, TB3_2 → medical** |
+| <img src="media/phase3/rover_discover.png" width="440"> | <img src="media/phase3/role_dispatch.png" width="440"> |
+-->
+
+### Robots
+
+| Robot | Platform | Sensors | Role |
+|---|---|---|---|
+| `x500_downward_cam` | PX4 x500 quadrotor (SITL), custom model with a downward camera | Downward RGB camera (320×240), PX4 odometry | Aerial scout: tours rooms and finds targets on open floor |
+| `TB3_1` | Custom low-profile mini-rover, red | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Enemy responder + mapping |
+| `TB3_2` | Custom low-profile mini-rover, orange | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Medical responder + mapping |
+| `TB3_3` | Custom low-profile mini-rover, blue | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Mapper only (never takes pins) |
+
+### Engineering highlights
+
+**Aerial scout: PX4 offboard control from ROS 2** ([aerial_scout_node.py](src/explore_swarm/explore_swarm/aerial_scout_node.py))
+- A finite-state machine (`INIT → TAKEOFF → CRUISE → INSPECT → RETURN_HOME → LAND`) runs a 10 Hz offboard heartbeat and sends trajectory setpoints over `px4_msgs` and Micro XRCE-DDS.
+- Waypoints are written in Gazebo **ENU** and converted to PX4's local **NED** frame relative to the spawn pose. The same conversion is reversed for detections.
+- A **software geofence** (house bounds plus margin, 5 m ceiling) stops the tour and returns the drone home if it is breached.
+
+**Detecting targets from the air: pixel to world coordinates**
+- HSV segmentation is shared with the rovers. Red uses two hue bands to handle hue wrap-around. Orange has a stricter minimum blob area to reject wood and furniture.
+- Each blob centroid becomes a camera ray. The ray is rotated by the drone's **attitude quaternion** into the NED frame and intersected with the floor plane, which gives the target's world position.
+- Robustness gates:
+  - **Tilt gate:** frames are ignored unless roll and pitch are both under 0.06 rad, so pose and image stay in sync at low real-time factor.
+  - **Edge reject:** blobs within 25 px of the image border are ignored, which removes duplicate pins from targets entering or leaving the frame.
+  - **Two-hit confirmation:** a target needs 2 hits within 2 s to become a pin.
+  - **Snap:** detections are snapped to a known marker within 2.5 m.
+
+**Ground vision: discover, approach, confirm** ([rover_vision_node.py](src/explore_swarm/explore_swarm/rover_vision_node.py))
+- **Discovering a target doesn't confirm it.**
+  - Seeing a color within 2.5 m only *publishes a pin*, from any rover, even one with a different role.
+  - Confirming takes the **role rover** within **1.0 m** with the color in view.
+- **Active perception:** when the role rover arrives (within 1.3 m) and the target isn't in its camera view, it turns to face the pin and then spins slowly, for up to 12 s. This catches targets partly hidden under furniture.
+- **Feedback in Gazebo:** confirmed markers are swapped for green ones through `gz service` remove and create calls, on a background thread so the vision loop doesn't block.
+
+**Role-aware coordinator: pins before frontiers** ([goal_assigner.py](src/explore_swarm/explore_swarm/goal_assigner.py), [pin_classes.py](src/explore_swarm/explore_swarm/pin_classes.py))
+- The class is encoded in `Pose.position.z` (1 = enemy, 2 = medical). This needs no custom message type, and one `PoseArray` topic carries every detection.
+- A pin **preempts** the role rover's current Nav2 goal: the goal is cancelled and the pin goal is sent from the result callback. If a pin goal is aborted on the way, the claim is released and the pin is sent again.
+- If the vision confirmation never arrives, a fallback clears the pin once the role rover is within 0.8 m, so the mission can't stall.
+- All six Phase 2 exploration patterns stay active for frontier goals ([see below](#phase-2--ground-exploration-swarm-gazebo-classic)).
+
+**A custom low-profile rover for stable navigation** ([models/mini_rover](models/mini_rover))
+- The stock Burger is a tall 19 cm tower on a single caster and tended to tip on hard braking and in doorways. I designed a **16 × 14 × 3 cm** rover with its mass concentrated low and front and rear casters (a 4-point stance).
+- It publishes the same topics (`cmd_vel`, `scan`, `odom`, `camera/image_raw`), so **SLAM, Nav2 and the coordinator needed no changes**.
+
+**Integrating everything in one simulation**
+- PX4 SITL runs in *standalone* mode against a Gazebo world that is already running (`PX4_GZ_STANDALONE=1`, `PX4_GZ_MODEL_NAME`). This lets the drone and the rovers share one simulation.
+- **Model resolution:** the nested `<include><uri>x500</uri>` failed silently until PX4's model folder was added to `GZ_SIM_RESOURCE_PATH`.
+- **Shared frame:** `shared_map` is aligned with Gazebo ENU, so RViz clicks, drone waypoints, pins and rover map frames all use the same coordinates.
+- **Rendering on WSL2:** the setup is tuned for software rendering (llvmpipe), with lightweight cameras at 320×240 and 5 Hz.
+
+### Key ROS 2 interfaces
+
+| Topic / action | Type | Producer → consumer |
+|---|---|---|
+| `/shared_map` | `nav_msgs/OccupancyGrid` | `merge_node` → frontier detector, coordinator, RViz |
+| `/frontiers` | `geometry_msgs/PoseArray` | `frontier_detector` → `goal_assigner` |
+| `/detected_pins` | `geometry_msgs/PoseArray` (z = class) | drone + rover vision → `goal_assigner`, `rover_vision_node` |
+| `/target_confirmed` | `geometry_msgs/PoseStamped` | `rover_vision_node` → `goal_assigner` |
+| `/TB3_*/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | `goal_assigner` → per-rover Nav2 |
+| `/fmu/in/*`, `/fmu/out/*` | `px4_msgs` | `aerial_scout_node` ↔ PX4 |
+| `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed for RViz |
+| `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | red/orange cues and green confirmed targets |
+
+### Running Phase 3
+
+Phase 3 needs **PX4-Autopilot** (built for `px4_sitl_default`) in `~/PX4-Autopilot`, **Micro XRCE-DDS Agent**, **Gazebo Sim (Garden)** with `ros_gz_bridge`, and the vendored `px4_msgs` package in `src/`.
+
+```bash
+cd ~/swarm-search
+source /opt/ros/humble/setup.bash
+colcon build --packages-select px4_msgs map_merge_swarm explore_swarm
+source install/setup.bash
+```
+
+Bringup uses 9 terminals in this order:
+
+| # | Component | Command (summary) |
+|---|---|---|
+| 1 | PX4 ↔ ROS 2 DDS | `MicroXRCEAgent udp4 -p 8888` |
+| 2 | Simulator | `gz sim -r worlds/house_garden.sdf` |
+| 3 | Spawn | drone + 3 rovers via `gz service /world/house_garden/create` |
+| 4 | Autopilot | PX4 SITL standalone, attached to `x500_downward_cam` |
+| 5 | Bridge | `ros2 launch launch/unified_swarm_bridge.launch.py` |
+| 6 | SLAM + Nav2 ×3 | `ros2 launch launch/swarm_navigation.launch.py` |
+| 7 | Map merge + coordination | static `shared_map → TB3_*/map` TFs, `merge_node`, `shared_map_relay`, `ros2 launch explore_swarm explore.launch.py` |
+| 8 | Drone mission | `ros2 run explore_swarm aerial_scout_node` |
+| 9 | Visualization | `rviz2` (fixed frame `shared_map`) |
+
+<details>
+<summary><b>Full Phase 3 bringup commands</b> (click to expand)</summary>
+
+**Clean up** leftover processes before a fresh run:
+```bash
+pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
+pkill -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|static_transform_publisher|rviz2" 2>/dev/null || true
+```
+
+In terminals 5–9, first run:
+```bash
+cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
+```
+
+**T1 — PX4 ↔ ROS 2 DDS**
+```bash
+MicroXRCEAgent udp4 -p 8888
+```
+
+**T2 — Gazebo Sim** (the first three exports are the WSL2 software-rendering fix)
+```bash
+unset MESA_D3D12_DEFAULT_ADAPTER_NAME
+export LIBGL_ALWAYS_SOFTWARE=1
+export GALLIUM_DRIVER=llvmpipe
+export GZ_SIM_RESOURCE_PATH=~/swarm-search/models:~/.gazebo/models:~/PX4-Autopilot/Tools/simulation/gz/models
+gz sim -r ~/swarm-search/worlds/house_garden.sdf
+```
+
+**T3 — Spawn the drone and 3 rovers** (wait until the house has loaded)
+```bash
+spawn() {  # spawn <sdf path> <name> <x> <y> <z>
+  gz service -s /world/house_garden/create --reqtype gz.msgs.EntityFactory \
+    --reptype gz.msgs.Boolean --timeout 5000 \
+    --req "sdf_filename: \"$1\", name: \"$2\", pose: {position: {x: $3, y: $4, z: $5}}"
+}
+M=~/swarm-search/models
+spawn $M/x500_downward_cam/model.sdf x500_downward_cam 0.5 -3.2 0.2
+spawn $M/mini_rover/model_TB3_1.sdf  TB3_1  0.5 -1.5 0.05
+spawn $M/mini_rover/model_TB3_2.sdf  TB3_2 -0.3  0.4 0.05
+spawn $M/mini_rover/model_TB3_3.sdf  TB3_3  1.5  1.6 0.05
+```
+
+**T4 — PX4 SITL** (standalone, attached to the spawned drone)
+```bash
+cd ~/PX4-Autopilot
+export PX4_GZ_STANDALONE=1 PX4_GZ_WORLD=house_garden
+export PX4_GZ_MODEL_NAME=x500_downward_cam PX4_SIM_MODEL=gz_x500
+./build/px4_sitl_default/bin/px4
+```
+
+**T5 — ROS 2 ↔ Gazebo bridge**
+```bash
+ros2 launch launch/unified_swarm_bridge.launch.py
+```
+
+**T6 — SLAM + Nav2 for all 3 rovers**
+```bash
+ros2 launch launch/swarm_navigation.launch.py
+```
+
+**T7 — Map merge + coordination** (the static TF x/y must match the rover spawn poses in T3)
+```bash
+ros2 run tf2_ros static_transform_publisher --x 0.5  --y -1.5 --z 0 --frame-id shared_map --child-frame-id TB3_1/map &
+ros2 run tf2_ros static_transform_publisher --x -0.3 --y 0.4  --z 0 --frame-id shared_map --child-frame-id TB3_2/map &
+ros2 run tf2_ros static_transform_publisher --x 1.5  --y 1.6  --z 0 --frame-id shared_map --child-frame-id TB3_3/map &
+ros2 run map_merge_swarm merge_node --ros-args -p use_sim_time:=true &
+ros2 run map_merge_swarm shared_map_relay --ros-args -p use_sim_time:=true &
+ros2 launch explore_swarm explore.launch.py   # frontier_detector + goal_assigner + rover_vision_node
+```
+
+**T8 — Drone mission**
+```bash
+ros2 run explore_swarm aerial_scout_node
+```
+
+**T9 — RViz2**
+```bash
+ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
+```
+Fixed frame `shared_map`. Add: Map `/shared_map` · MarkerArray `/frontiers_markers`, `/detected_pins_markers` (red = enemy, orange = medical), `/confirmed_pins_markers` (green) · Image `/drone/camera/detections` · LaserScan `/TB3_*/scan`.
+
+**Test modes**
+- *Ground only:* skip T1, T4, T8 and the drone spawn in T3.
+- *Drone only:* skip the rover spawns in T3, plus T6 and T7.
+
+**Fly the drone again** after it lands: stop T8 with `Ctrl+C`, wait a few seconds, then run `aerial_scout_node` again. After a crash, stop T4 and T8, remove the drone with `gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'`, spawn it again, then restart T4 and T8. Keep `PX4_GZ_MODEL_NAME` set when you restart T4, or PX4 spawns a second drone.
+
+</details>
+
+### Phase 3 development log
+
+Phase 3 was built in stages, each planned before it was implemented:
+
+| Stage | Outcome |
+|---|---|
+| S1 | Forward RGB cameras on all rovers |
+| S2 / S2B | Drone bringup → PX4 SITL with a game-style pygame teleop (`px4_teleop`) |
+| S3 | Autonomous aerial scout with a downward camera |
+| S4 | Hierarchical coordinator: detected pins take priority over frontiers |
+| S5 | Air and ground in one Gazebo Sim world + anti-tip mini-rovers |
+| S6 | Drone camera detections → `/detected_pins` |
+| S7 | Ground confirmation, green recolor, rovers discovering targets on their own, enemy/medical roles |
+
+### Roadmap
+
+- [ ] Record and publish the Phase 3 role-based mission demo
+- [ ] **Phase 4:** an operator queries an object by name (e.g. `backpack`), a learned RGB detector replaces HSV, and **time to confirm** is logged
+- [ ] **Phase 5:** experiments across 10–20 randomized target placements, plotting time to find for the full team vs no drone vs no map sharing
+
+---
+
+## Tech Stack
+
+| Subsystem | Technology |
+|---|---|
+| **OS** | Ubuntu 22.04 LTS (native and WSL2 tested) |
+| **Middleware** | ROS 2 Humble Hawksbill |
+| **Simulators** | Gazebo Sim (Garden) for Phase 3 · Gazebo Classic 11 for Phase 2 |
+| **Flight stack** | PX4 Autopilot SITL, offboard control through `px4_msgs` + Micro XRCE-DDS Agent |
+| **Sim ↔ ROS** | `ros_gz_bridge` (Phase 3), `gazebo_ros` (Phase 2) |
+| **Robots** | PX4 x500 + 3× custom mini-rovers (Phase 3) · 3× TurtleBot3 Burger (Phase 2) |
+| **SLAM** | `slam_toolbox` (online asynchronous, one namespaced instance per robot) |
+| **Navigation** | Nav2 (`NavfnPlanner` with A* + Regulated Pure Pursuit) |
+| **Perception** | OpenCV HSV segmentation, pixel-ray projection to the ground plane |
+| **Map fusion** | `map_merge_swarm` (ground-truth TF alignment + live fusion) |
+| **Coordination** | `explore_swarm` (frontier detection, 6-pattern coordinator, role-based pin dispatch) |
+
+---
+
+## Repository Structure
+
+```text
+swarm-search/
+├── src/
+│   ├── explore_swarm/          # Autonomy nodes (Python, ament_python)
+│   │   ├── frontier_detector.py    # /shared_map → clustered /frontiers
+│   │   ├── goal_assigner.py        # Central coordinator: pins ≻ frontiers, 6 patterns
+│   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
+│   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
+│   │   ├── pin_classes.py          # Shared contract: classes, roles, HSV, world markers
+│   │   └── px4_teleop.py           # Pygame keyboard flight teleop (manual testing)
+│   ├── map_merge_swarm/        # Map merger, shared-map relay, ground-truth TF broadcaster
+│   └── px4_msgs/               # PX4 uORB ↔ ROS 2 message definitions
+├── launch/                 # Bridges, swarm SLAM+Nav2, Phase 2 spawn/SLAM/Nav2 launches
+├── models/                 # mini_rover (×3 namespaced SDFs), x500_downward_cam, house, burger
+├── worlds/                 # house_garden.sdf (Phase 3), turtlebot3_house.world (Phase 2)
+├── nav2_params/            # Per-robot Nav2 configs
+├── slam_params/            # Per-robot SLAM configs
+├── analysis/               # Coverage logger, CSV logs, plotting scripts
+├── maps/                   # Saved team maps
+└── archive/                # Early PyBullet prototype
+```
+
+---
+
+## Phase 2 — Ground Exploration Swarm (Gazebo Classic)
+
+> 🎬 **Demonstration Video**: [Watch 3 autonomous TurtleBots map the house world concurrently on LinkedIn](https://lnkd.in/p/exMaFqmE).
+
+Autonomous indoor multi-robot exploration in Gazebo Classic: **three TurtleBot3 Burgers** concurrently run online SLAM and Nav2, merge local laser scans into a unified real-time team occupancy grid (`/shared_map`), and **autonomously map complex multi-room environments** (`turtlebot3_house`) using cluster-based frontier detection and intelligent coordinated goal assignment. Coverage of the environment is tracked and logged over time for quantitative benchmarking.
+
+<!--
+  Optional Phase 2 still — e.g. media/phase2/rviz_3robots.png
+<p align="center"><img src="media/phase2/rviz_3robots.png" width="800" alt="Three TurtleBots mapping the house in RViz"></p>
+-->
+
+### Key Highlights & Innovations
 
 - **Namespaced Multi-Robot Architecture**: Full multi-robot bringup with independent namespaced TF trees (`TB3_1`, `TB3_2`, `TB3_3`), individual SLAM nodes, and Nav2 stacks.
 - **Ground-Truth Map Merging (`map_merge_swarm`)**: Fuses local laser occupancy grids into a single, high-fidelity `/shared_map` with real-time ground-truth spatial alignment.
-- **Doorway-Preserving Frontier Detection (`frontier_detector`)**: Connected-component clustering calibrated with `MIN_CLUSTER_SIZE = 7` to retain critical ~8-cell doorway clusters while filtering map noise.
+- **Clustered Frontier Detection (`frontier_detector`)**: Connected-component clustering with a minimum cluster size tuned by experiment (`MIN_CLUSTER_SIZE = 9`, raised from 7) to filter out small map-noise fragments.
 - **Intelligent Swarm Coordinator (`goal_assigner`)**: Implements an advanced 6-pattern multi-robot coordination architecture:
   1. **Clearance-Aware Backoff**: Offsets target goals from frontier boundaries along the robot vector (0.4m, 0.3m, 0.6m, 0.9m) and radial rings, strictly requiring confirmed free space (`value == 0`) with safety clearance $\ge 0.22\text{m}$.
   2. **Dynamic Spatial Claims**: Enforces a $1.2\text{m}$ mutual exclusion radius to prevent redundant multi-robot assignments to the same local area.
@@ -28,49 +390,9 @@ Coverage of the environment is tracked and logged over time for quantitative ben
   6. **In-Flight Redirection**: Dynamically re-assigns robots that are en route to distant rooms ($> 3.0\text{m}$) if closer local frontiers ($\le 1.5\text{m}$) appear nearby, with 10s hysteresis to eliminate thrashing.
 - **Smooth Hallway & Corner Traversal**: Costmaps tuned with `cost_scaling_factor: 3.0` and Regulated Pure Pursuit (RPP) to center robots down hallways and eliminate corner-clipping on 90° interior walls.
 
----
+### Phase 2 Prerequisites & Installation
 
-## System Stack
-
-| Subsystem | Technology |
-|---|---|
-| **OS** | Ubuntu 22.04 LTS (Native / WSL2 tested) |
-| **Middleware** | ROS 2 Humble Hawksbill |
-| **Simulator** | Gazebo Classic 11 |
-| **Robots** | 3× TurtleBot3 Burger (differential drive) |
-| **SLAM** | `slam_toolbox` (online asynchronous, namespaced) |
-| **Navigation** | Nav2 (`NavfnPlanner` with A* + Regulated Pure Pursuit controller) |
-| **Map Fusion** | `map_merge_swarm` (Ground-truth TF alignment + live fusion) |
-| **Coordination** | `explore_swarm` (Frontier detection + 6-pattern goal assigner) |
-
----
-
-## Repository Structure
-
-```text
-swarm-search/
-├── launch/                 # Multi-robot Gazebo spawn, SLAM, Nav2, localization
-│   ├── multi_robot_spawn.launch.py   # Spawns 3 TB3s in turtlebot3_house
-│   ├── slam_tb3.launch.py            # Namespaced SLAM bringup
-│   ├── nav2_tb3.launch.py            # Namespaced Nav2 bringup
-│   └── nav2_tb3_localization.launch.py
-├── nav2_params/            # Calibrated Nav2 configs (burger_tb3_1/2/3.yaml)
-├── slam_params/            # Calibrated SLAM configs (mapper_params_tb3_1/2/3.yaml)
-├── worlds/                 # Gazebo worlds (turtlebot3_house.world, etc.)
-├── maps/                   # Saved baseline and live team maps (house_shared*)
-├── analysis/               # Coverage logger, CSV logs, and plotting scripts
-├── docs/                   # Architecture notes, pattern designs, and runbook
-├── src/
-│   ├── map_merge_swarm/    # Multi-robot map merger and TF broadcaster
-│   └── explore_swarm/      # Frontier detector, goal assigner, explore.launch.py
-└── archive/                # Historical prototype assets
-```
-
----
-
-## Prerequisites & Installation
-
-### 1. System Dependencies
+#### 1. System Dependencies
 Ensure ROS 2 Humble and TurtleBot3 simulation packages are installed:
 ```bash
 sudo apt update
@@ -86,14 +408,14 @@ sudo apt install -y \
   python3-matplotlib
 ```
 
-### 2. Environment Setup
+#### 2. Environment Setup
 Add to your `~/.bashrc`:
 ```bash
 export TURTLEBOT3_MODEL=burger
 export GAZEBO_MODEL_PATH=$GAZEBO_MODEL_PATH:/opt/ros/humble/share/turtlebot3_gazebo/models
 ```
 
-### 3. Build Workspace
+#### 3. Build Workspace
 ```bash
 cd ~/swarm-search
 source /opt/ros/humble/setup.bash
@@ -103,11 +425,11 @@ source install/setup.bash
 
 ---
 
-## Running Autonomous Swarm Exploration
+### Running Phase 2
 
 You can run the full system using either the **automated one-click bringup script** (recommended) or the manual 10-terminal workflow.
 
-### Quick Start: Automated Bringup (Recommended)
+#### Quick Start: Automated Bringup (Recommended)
 
 1. **Launch simulation, 3× SLAM, 3× Nav2, and Map Fusion**:
    ```bash
@@ -128,7 +450,7 @@ You can run the full system using either the **automated one-click bringup scrip
 
 ---
 
-### Alternative: Manual Multi-Terminal Workflow (T0–T9)
+#### Alternative: Manual Multi-Terminal Workflow (T0–T9)
 
 Launch the system across terminals **T0–T9**. In each terminal, first source the environment:
 ```bash
@@ -139,7 +461,7 @@ export GAZEBO_MODEL_PATH=$GAZEBO_MODEL_PATH:/opt/ros/humble/share/turtlebot3_gaz
 cd ~/swarm-search
 ```
 
-### Terminal Workflow Overview
+#### Terminal Workflow Overview
 
 | Terminal | Module | Description |
 |---|---|---|
@@ -156,15 +478,15 @@ cd ~/swarm-search
 
 ---
 
-### Step-by-Step Commands
+#### Step-by-Step Commands
 
-#### T0 — Gazebo Simulation
+##### T0 — Gazebo Simulation
 ```bash
 mkdir -p ~/swarm-search/launch/tmp_sdf
 ros2 launch ~/swarm-search/launch/multi_robot_spawn.launch.py use_sim_time:=true
 ```
 
-#### T1–T3 — SLAM (One per Robot)
+##### T1–T3 — SLAM (One per Robot)
 ```bash
 # T1
 ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_1.yaml
@@ -176,7 +498,7 @@ ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_2 use_sim_tim
 ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_3.yaml
 ```
 
-#### T4–T6 — Nav2 (Start after SLAM map TFs appear)
+##### T4–T6 — Nav2 (Start after SLAM map TFs appear)
 ```bash
 # T4
 ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_1.yaml
@@ -188,12 +510,12 @@ ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_2 use_sim_tim
 ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_3.yaml
 ```
 
-#### T7 — Real-Time Map Fusion
+##### T7 — Real-Time Map Fusion
 ```bash
 ros2 launch map_merge_swarm map_merge.launch.py
 ```
 
-#### T8 — RViz2
+##### T8 — RViz2
 ```bash
 ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
 ```
@@ -203,14 +525,14 @@ ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
 - **Frontier Markers**: MarkerArray `/frontiers_markers`
 - **Robot Plans**: Path `/TB3_1/plan`, `/TB3_2/plan`, `/TB3_3/plan`
 
-#### T9 — Autonomous Swarm Exploration
+##### T9 — Autonomous Swarm Exploration
 ```bash
 ros2 launch explore_swarm explore.launch.py
 ```
 
 ---
 
-## Quantitative Evaluation & Coverage Benchmarking
+### Quantitative Evaluation & Coverage Benchmarking
 
 To record exploration coverage progression over time:
 
@@ -230,7 +552,7 @@ To record exploration coverage progression over time:
 
 ---
 
-## Operational Notes & Troubleshooting
+### Operational Notes & Troubleshooting
 
 - **Costmap Gradient (`cost_scaling_factor: 3.0`)**: Softens obstacle cost gradients, forcing global paths to center in narrow corridors (~0.9m) and preventing RPP from clipping 90° interior doorway corners.
 - **Goal Tolerance (`xy_goal_tolerance: 0.25`)**: Relaxed from 0.20m to 0.25m to prevent false controller timeouts when terminating near obstacle boundaries.
