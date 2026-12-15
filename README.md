@@ -202,8 +202,8 @@ Bringup uses 9 terminals in this order:
 | 2 | Simulator | `gz sim -r worlds/house_garden.sdf` |
 | 3 | Spawn | drone + 3 rovers via `gz service /world/house_garden/create` |
 | 4 | Autopilot | PX4 SITL standalone, attached to `x500_downward_cam` |
-| 5 | Bridge | `ros2 launch launch/unified_swarm_bridge.launch.py` |
-| 6 | SLAM + Nav2 ×3 | `ros2 launch launch/swarm_navigation.launch.py` |
+| 5 | Bridge | `ros2 launch launch/phase3/unified_swarm_bridge.launch.py` |
+| 6 | SLAM + Nav2 ×3 | `ros2 launch launch/phase3/swarm_navigation.launch.py` |
 | 7 | Map merge + coordination | static `shared_map → TB3_*/map` TFs, `merge_node`, `shared_map_relay`, `ros2 launch explore_swarm explore.launch.py` |
 | 8 | Drone mission | `ros2 run explore_swarm aerial_scout_node` |
 | 9 | Visualization | `rviz2` (fixed frame `shared_map`) |
@@ -260,12 +260,12 @@ export PX4_GZ_MODEL_NAME=x500_downward_cam PX4_SIM_MODEL=gz_x500
 
 **T5 — ROS 2 ↔ Gazebo bridge**
 ```bash
-ros2 launch launch/unified_swarm_bridge.launch.py
+ros2 launch launch/phase3/unified_swarm_bridge.launch.py
 ```
 
 **T6 — SLAM + Nav2 for all 3 rovers**
 ```bash
-ros2 launch launch/swarm_navigation.launch.py
+ros2 launch launch/phase3/swarm_navigation.launch.py
 ```
 
 **T7 — Map merge + coordination** (the static TF x/y must match the rover spawn poses in T3)
@@ -351,7 +351,10 @@ swarm-search/
 │   │   └── px4_teleop.py           # Pygame keyboard flight teleop (manual testing)
 │   ├── map_merge_swarm/        # Map merger, shared-map relay, ground-truth TF broadcaster
 │   └── px4_msgs/               # PX4 uORB ↔ ROS 2 message definitions
-├── launch/                 # Bridges, swarm SLAM+Nav2, Phase 2 spawn/SLAM/Nav2 launches
+├── launch/
+│   ├── common/             # Per-robot SLAM + Nav2 launches shared by both phases
+│   ├── phase2/             # Gazebo Classic spawn, saved-map localization
+│   └── phase3/             # ros_gz bridge, SLAM + Nav2 for all 3 rovers
 ├── models/                 # mini_rover (×3 namespaced SDFs), x500_downward_cam, house, burger
 ├── worlds/                 # house_garden.sdf (Phase 3), turtlebot3_house.world (Phase 2)
 ├── nav2_params/            # Per-robot Nav2 configs
@@ -483,31 +486,31 @@ cd ~/swarm-search
 ##### T0 — Gazebo Simulation
 ```bash
 mkdir -p ~/swarm-search/launch/tmp_sdf
-ros2 launch ~/swarm-search/launch/multi_robot_spawn.launch.py use_sim_time:=true
+ros2 launch ~/swarm-search/launch/phase2/multi_robot_spawn.launch.py use_sim_time:=true
 ```
 
 ##### T1–T3 — SLAM (One per Robot)
 ```bash
 # T1
-ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_1.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_1.yaml
 
 # T2
-ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_2.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_2.yaml
 
 # T3
-ros2 launch ~/swarm-search/launch/slam_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_3.yaml
+ros2 launch ~/swarm-search/launch/common/slam_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true slam_params_file:=$HOME/swarm-search/slam_params/mapper_params_tb3_3.yaml
 ```
 
 ##### T4–T6 — Nav2 (Start after SLAM map TFs appear)
 ```bash
 # T4
-ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_1.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_1 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_1.yaml
 
 # T5
-ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_2.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_2 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_2.yaml
 
 # T6
-ros2 launch ~/swarm-search/launch/nav2_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_3.yaml
+ros2 launch ~/swarm-search/launch/common/nav2_tb3.launch.py robot_ns:=TB3_3 use_sim_time:=true params_file:=$HOME/swarm-search/nav2_params/burger_tb3_3.yaml
 ```
 
 ##### T7 — Real-Time Map Fusion

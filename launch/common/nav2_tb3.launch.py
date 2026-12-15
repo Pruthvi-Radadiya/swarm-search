@@ -14,9 +14,7 @@ def generate_launch_description():
     params_file = LaunchConfiguration("params_file")
     use_sim_time = LaunchConfiguration("use_sim_time")
 
-    nav2_launch = os.path.join(
-    os.path.expanduser("~/swarm-search/launch"), "navigation_launch.py"
-)
+    nav2_launch = os.path.join(os.path.dirname(__file__), "navigation_launch.py")
 
     nav2_group = GroupAction(
         [

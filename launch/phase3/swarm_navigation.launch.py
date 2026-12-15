@@ -14,9 +14,10 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 
 
 def generate_launch_description():
-    ws_dir = os.path.expanduser("~/swarm-search")
-    slam_launch = os.path.join(ws_dir, "launch", "slam_tb3.launch.py")
-    nav2_launch = os.path.join(ws_dir, "launch", "nav2_tb3.launch.py")
+    # launch/phase3/ -> repo root
+    ws_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    slam_launch = os.path.join(ws_dir, "launch", "common", "slam_tb3.launch.py")
+    nav2_launch = os.path.join(ws_dir, "launch", "common", "nav2_tb3.launch.py")
 
     slam_params = {
         "TB3_1": os.path.join(ws_dir, "slam_params", "mapper_params_tb3_1.yaml"),

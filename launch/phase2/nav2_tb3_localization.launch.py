@@ -13,9 +13,9 @@ def generate_launch_description():
     params_file = LaunchConfiguration("params_file")
     use_sim_time = LaunchConfiguration("use_sim_time")
 
-    nav2_launch = os.path.join(
-        os.path.expanduser("~/swarm-search/launch"), "navigation_launch.py"
-    )
+    # launch/phase2/ -> repo root
+    ws_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    nav2_launch = os.path.join(ws_dir, "launch", "common", "navigation_launch.py")
 
     nav2_group = GroupAction(
         [
@@ -72,8 +72,8 @@ def generate_launch_description():
             DeclareLaunchArgument("robot_ns", default_value="TB3_2"),
             DeclareLaunchArgument(
                 "params_file",
-                default_value=os.path.expanduser(
-                    "~/swarm-search/nav2_params/burger_tb3_2_loc.yaml"
+                default_value=os.path.join(
+                    ws_dir, "nav2_params", "burger_tb3_2_loc.yaml"
                 ),
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
