@@ -12,10 +12,31 @@ __pycache__/
 *.swp
 .DS_Store
 
-# Local notes 
+# AI assistant / tool config (local only)
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.cursor/
+.cursorrules
+.cursorignore
+AGENTS.md
+.aider*
+.copilot/
+.continue/
+.windsurfrules
 
 # Runtime junk
 launch/tmp_sdf/
 *.bag
 frames_*.gv
-frames_*.pdf.vscode/
+frames_*.pdf
+
+# Demo video / screen recordings (keep local only — see docs/phase3/P3-video-recording-guide.md)
+recordings/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.m4v
+OBS_*.mkv
