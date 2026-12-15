@@ -20,6 +20,7 @@ from tf2_geometry_msgs import do_transform_pose
 from tf2_ros import Buffer, TransformListener
 
 from explore_swarm.pin_classes import ROLE_ROVER, ROVER_ROLE, class_from_z
+from explore_swarm.scenario import load_scenario
 
 MIN_GOAL_DIST = 0.5  # meters
 OCCUPIED_THRESH = 50
@@ -73,7 +74,7 @@ class GoalAssigner(Node):
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
-        self.robot_namespaces = ["TB3_1", "TB3_2", "TB3_3"]
+        self.robot_namespaces = load_scenario().rover_names
         self._nav_clients = {}
 
         self._busy = {}

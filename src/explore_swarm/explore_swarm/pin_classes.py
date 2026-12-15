@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import cv2
+from explore_swarm.scenario import load_scenario
 import numpy as np
 
 # Pose.position.z on /detected_pins and /target_confirmed
@@ -23,16 +24,12 @@ Z_FROM_CLASS = {
     MEDICAL: Z_MEDICAL,
 }
 
-# Which rover may claim / confirm each class (TB3_3 = frontiers only)
-ROLE_ROVER = {
-    ENEMY: "TB3_1",
-    MEDICAL: "TB3_2",
-}
-ROVER_ROLE = {
-    "TB3_1": ENEMY,
-    "TB3_2": MEDICAL,
-    "TB3_3": None,
-}
+_SCENARIO = load_scenario()
+
+# Which rover may claim / confirm each class (role: null = frontiers only).
+# Defined per rover in config/<scenario>.yaml.
+ROVER_ROLE = {r.name: r.role for r in _SCENARIO.rovers}
+ROLE_ROVER = {r.role: r.name for r in _SCENARIO.rovers if r.role is not None}
 
 # RViz / marker RGB
 CLASS_COLOR = {
@@ -40,12 +37,8 @@ CLASS_COLOR = {
     MEDICAL: (1.0, 0.55, 0.05),
 }
 
-# Must match worlds/house_garden.sdf Stage 7.1
-WORLD_MARKERS = [
-    ("target_marker_1", -3.20, 1.20, ENEMY),
-    ("target_marker_2", 4.88, 2.93, ENEMY),
-    ("target_marker_3", -6.00, 3.00, MEDICAL),
-]
+# (name, x, y, class) from config/<scenario>.yaml; must match the world SDF
+WORLD_MARKERS = [(t.name, t.x, t.y, t.cls) for t in _SCENARIO.targets]
 SNAP_RANGE_M = 2.5  # aerial/ground detections must land near a known marker
 
 MIN_BLOB_AREA = 350

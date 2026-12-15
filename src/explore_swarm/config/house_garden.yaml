@@ -1,0 +1,46 @@
+# Phase 3 scenario: worlds/house_garden.sdf
+#
+# Single source of truth for everything that must agree between Gazebo, the
+# launch files and the nodes. All coordinates are Gazebo ENU (x = east,
+# y = north), which is also the shared_map frame.
+#
+# Used by:
+#   launch/phase3/spawn_swarm.launch.py      -> spawns drone + rovers at these poses
+#   launch/phase3/static_map_tfs.launch.py   -> shared_map -> <rover>/map = rover spawn
+#   aerial_scout_node                        -> ENU <-> PX4 NED, geofence, tour
+#   pin_classes / rover_vision_node / goal_assigner -> rovers, roles, target markers
+#
+# Target marker poses must also match the <model name='target_marker_*'> poses
+# in worlds/house_garden.sdf (checked by test/test_scenario.py).
+
+world: house_garden
+
+drone:
+  model_name: x500_downward_cam
+  spawn: {x: 0.5, y: -3.2, z: 0.2}
+  cruise_altitude_m: 3.2  # clears the 2.5 m walls
+  # Software geofence: house + ~1 m margin, 5 m ceiling
+  geofence: {x_min: -8.5, x_max: 8.5, y_min: -6.0, y_max: 6.5, max_alt_m: 5.0}
+  # Room-by-room tour (x, y)
+  waypoints:
+    - [0.88, -0.58]   # 1. Entrance courtyard
+    - [6.40, -2.81]   # 2. SE dining (cafe / wooden tables)
+    - [5.04, 2.93]    # 3. NE kitchen center (red target hidden under table)
+    - [1.29, 2.90]    # 4. Dustbin room (TB3_3 spawn area)
+    - [-3.20, 1.20]   # 5. Open red target_marker_1 (aerial detect)
+    - [-2.90, 1.00]   # 6. Second pass over open red (re-detect chance)
+    - [-2.52, 2.40]   # 7. West-central near white table
+    - [-4.43, 4.61]   # 8. NW corner dustbin
+    - [-6.16, 3.00]   # 9. Orange medical target_marker_3 room
+    - [-6.32, -1.30]  # 10. SW storage
+
+# Rover namespace -> spawn pose and pin role (enemy | medical | null = frontiers only)
+rovers:
+  TB3_1: {spawn: {x: 0.5, y: -1.5, z: 0.05}, role: enemy}
+  TB3_2: {spawn: {x: -0.3, y: 0.4, z: 0.05}, role: medical}
+  TB3_3: {spawn: {x: 1.5, y: 1.6, z: 0.05}, role: null}
+
+targets:
+  - {name: target_marker_1, x: -3.20, y: 1.20, class: enemy}    # open floor, drone-visible
+  - {name: target_marker_2, x: 4.88, y: 2.93, class: enemy}     # under NE kitchen table, rover-only
+  - {name: target_marker_3, x: -6.00, y: 3.00, class: medical}  # NW bedroom, drone-visible

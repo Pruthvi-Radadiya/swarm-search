@@ -44,6 +44,7 @@ from explore_swarm.pin_classes import (
     snap_to_world_marker,
     z_from_class,
 )
+from explore_swarm.scenario import load_scenario
 
 
 class ScoutState(Enum):
@@ -122,43 +123,28 @@ class AerialScoutNode(Node):
         self.detected_pins = []  # List of (x, y, cls) in shared_map
         self.q = (1.0, 0.0, 0.0, 0.0)  # (w, x, y, z)
 
-        # Flight Parameters
-        self.cruise_altitude = (
-            -3.2
-        )  # PX4 NED frame: negative is UP (3.2m height, safely clears all 2.5m walls)
+        # ------------------------------------------------------------------
+        # Scenario: spawn, geofence and tour from config/<scenario>.yaml
+        # (Gazebo ENU: X = East, Y = North; same frame as shared_map)
+        # ------------------------------------------------------------------
+        drone = load_scenario().drone
+
+        # PX4 NED frame: negative is UP
+        self.cruise_altitude = -drone.cruise_altitude_m
         self.acceptance_radius = 0.50  # meters (waypoint arrival tolerance)
 
-        # Imaginary Software Geofence in Gazebo ENU (house + ~1m margin, 5m ceiling)
-        self.geofence_x_min = -8.5
-        self.geofence_x_max = 8.5
-        self.geofence_y_min = -6.0
-        self.geofence_y_max = 6.5
-        self.geofence_max_alt = 5.0
+        # Software geofence in Gazebo ENU
+        self.geofence_x_min = drone.geofence.x_min
+        self.geofence_x_max = drone.geofence.x_max
+        self.geofence_y_min = drone.geofence.y_min
+        self.geofence_y_max = drone.geofence.y_max
+        self.geofence_max_alt = drone.geofence.max_alt_m
 
-        # ------------------------------------------------------------------
-        # Waypoints: Exact Room Centers & Furniture Positions
-        # ------------------------------------------------------------------
-        # Drone spawns outside south courtyard at (0.5, -3.2) in Gazebo ENU.
-        # Waypoints are defined in authentic Gazebo House ENU coordinates:
-        #   Gazebo X = East,  Gazebo Y = North
-        self.spawn_gazebo_x = 0.5
-        self.spawn_gazebo_y = -3.2
+        # PX4 local frame origin = drone spawn pose
+        self.spawn_gazebo_x = drone.spawn.x
+        self.spawn_gazebo_y = drone.spawn.y
 
-        # Tour from RViz /clicked_point (shared_map = Gazebo ENU), plus open-red hovers.
-        # marker_2 stays under NE table — room center WP only (rover finds it in 7.4)
-        # Two WPs on open red so a single-frame miss on the first pass can still pin.
-        self.house_waypoints = [
-            (0.88, -0.58),  # 1. Entrance courtyard
-            (6.40, -2.81),  # 2. SE dining (cafe / wooden tables) — user click
-            (5.04, 2.93),  # 3. NE kitchen center (hidden red under table) — user click
-            (1.29, 2.90),  # 4. Dustbin room (TB3_3 spawn area) — user click
-            (-3.20, 1.20),  # 5. Open red marker_1 (south of white table) — aerial detect
-            (-2.90, 1.00),  # 6. Second pass open red (slight offset) — re-detect chance
-            (-2.52, 2.40),  # 7. West-central near white table — user click
-            (-4.43, 4.61),  # 8. NW corner dustbin (same wing) — user click
-            (-6.16, 3.00),  # 9. Orange medical marker_3 room — user click
-            (-6.32, -1.30),  # 10. SW storage — user click
-        ]
+        self.house_waypoints = list(drone.waypoints)
 
         # ------------------------------------------------------------------
         # Coordinate Frame Conversion: Gazebo (ENU) -> PX4 Local (NED)

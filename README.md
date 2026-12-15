@@ -155,6 +155,7 @@ sequenceDiagram
 - **Feedback in Gazebo:** confirmed markers are swapped for green ones through `gz service` remove and create calls, on a background thread so the vision loop doesn't block.
 
 **Role-aware coordinator: pins before frontiers** ([goal_assigner.py](src/explore_swarm/explore_swarm/goal_assigner.py), [pin_classes.py](src/explore_swarm/explore_swarm/pin_classes.py))
+- Rover spawn poses, roles, target markers and the drone tour are defined once in a scenario config ([house_garden.yaml](src/explore_swarm/config/house_garden.yaml)). The nodes and the spawn and TF launch files all read it, and a unit test checks it against the world SDF.
 - The class is encoded in `Pose.position.z` (1 = enemy, 2 = medical). This needs no custom message type, and one `PoseArray` topic carries every detection.
 - A pin **preempts** the role rover's current Nav2 goal: the goal is cancelled and the pin goal is sent from the result callback. If a pin goal is aborted on the way, the claim is released and the pin is sent again.
 - If the vision confirmation never arrives, a fallback clears the pin once the role rover is within 0.8 m, so the mission can't stall.
@@ -200,11 +201,11 @@ Bringup uses 9 terminals in this order:
 |---|---|---|
 | 1 | PX4 ↔ ROS 2 DDS | `MicroXRCEAgent udp4 -p 8888` |
 | 2 | Simulator | `gz sim -r worlds/house_garden.sdf` |
-| 3 | Spawn | drone + 3 rovers via `gz service /world/house_garden/create` |
+| 3 | Spawn | `ros2 launch launch/phase3/spawn_swarm.launch.py` |
 | 4 | Autopilot | PX4 SITL standalone, attached to `x500_downward_cam` |
 | 5 | Bridge | `ros2 launch launch/phase3/unified_swarm_bridge.launch.py` |
 | 6 | SLAM + Nav2 ×3 | `ros2 launch launch/phase3/swarm_navigation.launch.py` |
-| 7 | Map merge + coordination | static `shared_map → TB3_*/map` TFs, `merge_node`, `shared_map_relay`, `ros2 launch explore_swarm explore.launch.py` |
+| 7 | Map merge + coordination | `static_map_tfs.launch.py`, `merge_node`, `shared_map_relay`, `ros2 launch explore_swarm explore.launch.py` |
 | 8 | Drone mission | `ros2 run explore_swarm aerial_scout_node` |
 | 9 | Visualization | `rviz2` (fixed frame `shared_map`) |
 
@@ -217,7 +218,7 @@ pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
 pkill -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|static_transform_publisher|rviz2" 2>/dev/null || true
 ```
 
-In terminals 5–9, first run:
+In terminals 3 and 5–9, first run:
 ```bash
 cd ~/swarm-search && source /opt/ros/humble/setup.bash && source install/setup.bash
 ```
@@ -236,18 +237,9 @@ export GZ_SIM_RESOURCE_PATH=~/swarm-search/models:~/.gazebo/models:~/PX4-Autopil
 gz sim -r ~/swarm-search/worlds/house_garden.sdf
 ```
 
-**T3 — Spawn the drone and 3 rovers** (wait until the house has loaded)
+**T3 — Spawn the drone and 3 rovers** (wait until the house has loaded; poses come from the scenario config)
 ```bash
-spawn() {  # spawn <sdf path> <name> <x> <y> <z>
-  gz service -s /world/house_garden/create --reqtype gz.msgs.EntityFactory \
-    --reptype gz.msgs.Boolean --timeout 5000 \
-    --req "sdf_filename: \"$1\", name: \"$2\", pose: {position: {x: $3, y: $4, z: $5}}"
-}
-M=~/swarm-search/models
-spawn $M/x500_downward_cam/model.sdf x500_downward_cam 0.5 -3.2 0.2
-spawn $M/mini_rover/model_TB3_1.sdf  TB3_1  0.5 -1.5 0.05
-spawn $M/mini_rover/model_TB3_2.sdf  TB3_2 -0.3  0.4 0.05
-spawn $M/mini_rover/model_TB3_3.sdf  TB3_3  1.5  1.6 0.05
+ros2 launch launch/phase3/spawn_swarm.launch.py
 ```
 
 **T4 — PX4 SITL** (standalone, attached to the spawned drone)
@@ -268,11 +260,9 @@ ros2 launch launch/phase3/unified_swarm_bridge.launch.py
 ros2 launch launch/phase3/swarm_navigation.launch.py
 ```
 
-**T7 — Map merge + coordination** (the static TF x/y must match the rover spawn poses in T3)
+**T7 — Map merge + coordination** (`shared_map → TB3_*/map` TFs are taken from the rover spawn poses in the scenario config)
 ```bash
-ros2 run tf2_ros static_transform_publisher --x 0.5  --y -1.5 --z 0 --frame-id shared_map --child-frame-id TB3_1/map &
-ros2 run tf2_ros static_transform_publisher --x -0.3 --y 0.4  --z 0 --frame-id shared_map --child-frame-id TB3_2/map &
-ros2 run tf2_ros static_transform_publisher --x 1.5  --y 1.6  --z 0 --frame-id shared_map --child-frame-id TB3_3/map &
+ros2 launch launch/phase3/static_map_tfs.launch.py &
 ros2 run map_merge_swarm merge_node --ros-args -p use_sim_time:=true &
 ros2 run map_merge_swarm shared_map_relay --ros-args -p use_sim_time:=true &
 ros2 launch explore_swarm explore.launch.py   # frontier_detector + goal_assigner + rover_vision_node
@@ -290,10 +280,10 @@ ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
 Fixed frame `shared_map`. Add: Map `/shared_map` · MarkerArray `/frontiers_markers`, `/detected_pins_markers` (red = enemy, orange = medical), `/confirmed_pins_markers` (green) · Image `/drone/camera/detections` · LaserScan `/TB3_*/scan`.
 
 **Test modes**
-- *Ground only:* skip T1, T4, T8 and the drone spawn in T3.
-- *Drone only:* skip the rover spawns in T3, plus T6 and T7.
+- *Ground only:* skip T1, T4 and T8, and spawn with `spawn_swarm.launch.py drone:=false`.
+- *Drone only:* skip T6 and T7, and spawn with `spawn_swarm.launch.py rovers:=false`.
 
-**Fly the drone again** after it lands: stop T8 with `Ctrl+C`, wait a few seconds, then run `aerial_scout_node` again. After a crash, stop T4 and T8, remove the drone with `gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'`, spawn it again, then restart T4 and T8. Keep `PX4_GZ_MODEL_NAME` set when you restart T4, or PX4 spawns a second drone.
+**Fly the drone again** after it lands: stop T8 with `Ctrl+C`, wait a few seconds, then run `aerial_scout_node` again. After a crash, stop T4 and T8, remove the drone with `gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'`, spawn it again with `spawn_swarm.launch.py rovers:=false`, then restart T4 and T8. Keep `PX4_GZ_MODEL_NAME` set when you restart T4, or PX4 spawns a second drone.
 
 </details>
 
@@ -347,8 +337,10 @@ swarm-search/
 │   │   ├── goal_assigner.py        # Central coordinator: pins ≻ frontiers, 6 patterns
 │   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
-│   │   ├── pin_classes.py          # Shared contract: classes, roles, HSV, world markers
-│   │   └── px4_teleop.py           # Pygame keyboard flight teleop (manual testing)
+│   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
+│   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files
+│   │   ├── px4_teleop.py           # Pygame keyboard flight teleop (manual testing)
+│   │   └── config/house_garden.yaml  # Scenario: world, spawn poses, roles, targets, drone tour
 │   ├── map_merge_swarm/        # Map merger, shared-map relay, ground-truth TF broadcaster
 │   └── px4_msgs/               # PX4 uORB ↔ ROS 2 message definitions
 ├── launch/

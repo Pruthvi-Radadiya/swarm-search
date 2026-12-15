@@ -31,6 +31,7 @@ from explore_swarm.pin_classes import (
     classes_visible,
     z_from_class,
 )
+from explore_swarm.scenario import load_scenario
 
 DISCOVER_RANGE_M = 2.5
 ACTION_RANGE_M = 1.0
@@ -39,7 +40,7 @@ OPP_DEDUP_M = 2.0
 OPP_MIN_INTERVAL_S = 0.25
 MIN_BLOB_AREA = 400
 SCAN_MAX_S = 12.0  # max face+spin time per approach
-GZ_WORLD = "house_garden"
+GZ_WORLD = load_scenario().world  # gz service /world/<name>/...
 
 
 def _yaw_from_quat(qx, qy, qz, qw) -> float:
@@ -57,7 +58,7 @@ def _wrap_pi(a: float) -> float:
 class RoverVisionNode(Node):
     def __init__(self):
         super().__init__("rover_vision_node")
-        self.robot_namespaces = ["TB3_1", "TB3_2", "TB3_3"]
+        self.robot_namespaces = load_scenario().rover_names
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
