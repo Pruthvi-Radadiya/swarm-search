@@ -273,7 +273,8 @@ class AerialScoutNode(Node):
         if h < 2.5:
             return
 
-        # Gate on nearly-level flight (< ~3.5 deg tilt) to avoid camera/odom lag shifts at low Gazebo RTF
+        # Gate on nearly-level flight (< ~3.5 deg tilt) to avoid camera/odom lag
+        # shifts at low Gazebo RTF
         w, qx, qy, qz = self.q
         roll = math.atan2(2.0 * (w * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
         sin_p = max(-1.0, min(1.0, 2.0 * (w * qy - qz * qx)))
@@ -445,7 +446,8 @@ class AerialScoutNode(Node):
                     self.current_state = ScoutState.TAKEOFF
                 elif self.timer_step % 10 == 0:
                     self.get_logger().info(
-                        f"🚁 Switching to Offboard & Arming (nav={self.nav_state}, arm={self.arming_state})..."
+                        f"🚁 Switching to Offboard & Arming (nav={self.nav_state}, "
+                        f"arm={self.arming_state})..."
                     )
                     if not is_offboard:
                         self.send_cmd(
@@ -469,12 +471,14 @@ class AerialScoutNode(Node):
             # Strict safety gate: must reach at least 3.0m vertically before horizontal travel
             if current_altitude >= 3.0:
                 self.get_logger().info(
-                    f"✅ Safe clearance reached! Altitude: {current_altitude:.2f}m. Commencing room tour."
+                    f"✅ Safe clearance reached! Altitude: {current_altitude:.2f}m. "
+                    "Commencing room tour."
                 )
                 self.current_state = ScoutState.CRUISE
             elif self.timer_step % 10 == 0:
                 self.get_logger().info(
-                    f"⏳ Climbing vertically... Current altitude: {current_altitude:.2f}m / 3.20m target. Holding (0,0)."
+                    f"⏳ Climbing vertically... Current altitude: {current_altitude:.2f}m / "
+                    f"{-self.cruise_altitude:.2f}m target. Holding (0,0)."
                 )
 
         # -------------------------------------------------------------

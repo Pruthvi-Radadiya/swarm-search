@@ -335,6 +335,7 @@ swarm-search/
 │   ├── explore_swarm/          # Autonomy nodes (Python, ament_python)
 │   │   ├── frontier_detector.py    # /shared_map → clustered /frontiers
 │   │   ├── goal_assigner.py        # Central coordinator: pins ≻ frontiers, 6 patterns
+│   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, blacklist, pin queue
 │   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers

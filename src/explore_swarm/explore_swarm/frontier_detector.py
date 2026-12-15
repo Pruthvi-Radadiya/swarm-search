@@ -91,7 +91,7 @@ class FrontierDetector(Node):
         return cells
 
     def _cluster_cells(self, cells):
-        """BFS: group 4 connected frontier cells"""
+        """Group 4-connected frontier cells into clusters (BFS)."""
         cells_set = set(cells)
         visited = set()
         clusters = []

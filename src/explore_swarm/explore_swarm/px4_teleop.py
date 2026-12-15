@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-GTA-V Style PX4 Flight Controller using Pygame (SDL2).
+Game-style PX4 keyboard flight controller using Pygame (SDL2).
+
 Direct hardware multi-key input: Hold 8+4 (diagonal), W+8 (climb+forward), etc.
 """
 

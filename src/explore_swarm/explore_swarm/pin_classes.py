@@ -99,6 +99,7 @@ def classes_visible(img_rgb: np.ndarray, min_area: float = 400) -> set[str]:
 def snap_to_world_marker(x: float, y: float, cls: str, max_dist: float = SNAP_RANGE_M):
     """
     Map a detection to the nearest same-class WORLD_MARKER.
+
     Returns (name, mx, my, cls) or None if nothing within max_dist.
     Rejects furniture false positives (e.g. cafe table ≠ medical marker).
     """
