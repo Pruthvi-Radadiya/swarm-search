@@ -57,6 +57,11 @@ def generate_launch_description():
     remappings = [('/tf', '/tf'),
               ('/tf_static', '/tf_static')]
 
+    # Default bond_timeout is 4 s. With 3 SLAM + 3 Nav2 stacks starting on one
+    # (WSL2, software-rendered) machine, nodes can miss that window and the
+    # lifecycle manager aborts, leaving one rover without navigate_to_pose.
+    lifecycle_bond_timeout_s = 10.0
+
     # Create our own temporary YAML files that include substitutions
     param_substitutions = {
         'use_sim_time': use_sim_time,
@@ -189,7 +194,8 @@ def generate_launch_description():
                 arguments=['--ros-args', '--log-level', log_level],
                 parameters=[{'use_sim_time': use_sim_time},
                             {'autostart': autostart},
-                            {'node_names': lifecycle_nodes}]),
+                            {'node_names': lifecycle_nodes},
+                            {'bond_timeout': lifecycle_bond_timeout_s}]),
         ]
     )
 
@@ -246,7 +252,8 @@ def generate_launch_description():
                 name='lifecycle_manager_navigation',
                 parameters=[{'use_sim_time': use_sim_time,
                              'autostart': autostart,
-                             'node_names': lifecycle_nodes}]),
+                             'node_names': lifecycle_nodes,
+                             'bond_timeout': lifecycle_bond_timeout_s}]),
         ],
     )
 

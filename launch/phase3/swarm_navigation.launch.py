@@ -3,14 +3,21 @@
 swarm_navigation.launch.py
 
 Master launch file that brings up all 3 rovers' autonomy in ONE command:
-- 3x SLAM Toolbox (TB3_1, TB3_2, TB3_3)
-- 3x Nav2 Stacks (TB3_1, TB3_2, TB3_3)
+- 3x SLAM Toolbox (TB3_1, TB3_2, TB3_3), started immediately
+- 3x Nav2 Stacks (TB3_1, TB3_2, TB3_3), started one at a time afterwards
+
+Starting all 6 stacks at once overloads WSL2 and one rover's Nav2 lifecycle
+randomly times out, so Nav2 is staggered (see NAV2_FIRST_DELAY_S / NAV2_STAGGER_S).
 """
 
 import os
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+
+ROBOTS = ["TB3_1", "TB3_2", "TB3_3"]
+NAV2_FIRST_DELAY_S = 5.0  # let all SLAM nodes come up before any Nav2
+NAV2_STAGGER_S = 5.0  # gap between each rover's Nav2 start
 
 
 def generate_launch_description():
@@ -33,8 +40,8 @@ def generate_launch_description():
 
     actions = []
 
-    for robot in ["TB3_1", "TB3_2", "TB3_3"]:
-        # 1. SLAM for this robot
+    # 1. SLAM for every robot, immediately
+    for robot in ROBOTS:
         actions.append(
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(slam_launch),
@@ -46,15 +53,21 @@ def generate_launch_description():
             )
         )
 
-        # 2. Nav2 for this robot
+    # 2. Nav2 for each robot, one at a time (5 s, 10 s, 15 s)
+    for i, robot in enumerate(ROBOTS):
         actions.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(nav2_launch),
-                launch_arguments={
-                    "robot_ns": robot,
-                    "use_sim_time": "true",
-                    "params_file": nav2_params[robot],
-                }.items(),
+            TimerAction(
+                period=NAV2_FIRST_DELAY_S + i * NAV2_STAGGER_S,
+                actions=[
+                    IncludeLaunchDescription(
+                        PythonLaunchDescriptionSource(nav2_launch),
+                        launch_arguments={
+                            "robot_ns": robot,
+                            "use_sim_time": "true",
+                            "params_file": nav2_params[robot],
+                        }.items(),
+                    )
+                ],
             )
         )
 
