@@ -60,6 +60,7 @@ class Drone:
     model_name: str
     spawn: SpawnPose
     cruise_altitude_m: float
+    takeoff_clearance_m: float  # climb this high before flying horizontally
     geofence: Geofence
     waypoints: tuple[tuple[float, float], ...]
 
@@ -109,6 +110,7 @@ def parse_scenario(data: dict) -> Scenario:
         model_name=d["model_name"],
         spawn=_pose(d["spawn"]),
         cruise_altitude_m=float(d["cruise_altitude_m"]),
+        takeoff_clearance_m=float(d["takeoff_clearance_m"]),
         geofence=Geofence(**{k: float(v) for k, v in d["geofence"].items()}),
         waypoints=tuple((float(x), float(y)) for x, y in d["waypoints"]),
     )

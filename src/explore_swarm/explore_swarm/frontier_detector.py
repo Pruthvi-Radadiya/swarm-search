@@ -10,9 +10,16 @@ from rclpy.qos import (
     QoSReliabilityPolicy,
 )
 from std_msgs.msg import Header
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
+
+from explore_swarm.msg_builders import delete_all_marker, sphere_marker
 
 MIN_CLUSTER_SIZE = 9
+
+# Visible but secondary to SAR pins (red/orange/green)
+FRONTIER_MARKER_Z = 0.5
+FRONTIER_MARKER_SCALE = 0.16
+FRONTIER_MARKER_RGBA = (0.15, 0.75, 0.85, 0.55)
 
 
 class FrontierDetector(Node):
@@ -152,32 +159,13 @@ class FrontierDetector(Node):
     def _publish_markers(self, centroids, frame_id):
         ma = MarkerArray()
         # Delete old markers so RViz does not keep stale ones
-        delete = Marker()
-        delete.action = Marker.DELETEALL
-        ma.markers.append(delete)
-
+        ma.markers.append(delete_all_marker())
         stamp = self.get_clock().now().to_msg()
         for idx, (x, y) in enumerate(centroids):
-            m = Marker()
-            m.header.frame_id = frame_id
-            m.header.stamp = stamp
-            m.ns = "frontiers"
-            m.id = idx
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.pose.position.x = x
-            m.pose.position.y = y
-            m.pose.position.z = 0.5
-            m.pose.orientation.w = 1.0
-            # Visible but secondary to SAR pins (red/orange/green)
-            m.scale.x = 0.16
-            m.scale.y = 0.16
-            m.scale.z = 0.16
-            m.color.a = 0.55
-            m.color.r = 0.15
-            m.color.g = 0.75
-            m.color.b = 0.85
-            ma.markers.append(m)
+            ma.markers.append(sphere_marker(
+                frame_id, stamp, "frontiers", idx, x, y, FRONTIER_MARKER_Z,
+                FRONTIER_MARKER_SCALE, FRONTIER_MARKER_RGBA,
+            ))
         self.markers_pub.publish(ma)
 
 

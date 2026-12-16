@@ -8,6 +8,9 @@ Responsibilities:
 3. During CRUISE + INSPECT, detects red/orange targets (tilt gate + edge reject +
    2-hit time-window), publishes classed /detected_pins (z=1 enemy, z=2 medical).
 4. House coverage remains frontier-driven; tour waypoint pins (/candidate_pins) are not used.
+
+Frame conversions, ground projection and hit confirmation live in
+explore_swarm.core.frames / explore_swarm.core.detection.
 """
 
 import math
@@ -18,12 +21,11 @@ import cv2
 import numpy as np
 import rclpy
 
-# Standard ROS 2 messages
-from geometry_msgs.msg import Pose, PoseArray
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
-from visualization_msgs.msg import Marker, MarkerArray
+from geometry_msgs.msg import PoseArray
+from visualization_msgs.msg import MarkerArray
 
 # PX4 uORB message interfaces
 from px4_msgs.msg import (
@@ -34,17 +36,47 @@ from px4_msgs.msg import (
     VehicleStatus,
 )
 
+from explore_swarm.core import frames
+from explore_swarm.core.detection import (
+    DetectionConfirmer,
+    in_frame_interior,
+    is_duplicate_pin,
+    pixel_to_ground,
+)
+from explore_swarm.msg_builders import pin_pose_array, sphere_marker
 from explore_swarm.pin_classes import (
     CLASS_COLOR,
+    ENEMY,
     MEDICAL,
     MIN_BLOB_AREA,
     MIN_MEDICAL_BLOB_AREA,
     largest_blob,
     masks_from_hsv,
     snap_to_world_marker,
-    z_from_class,
 )
 from explore_swarm.scenario import load_scenario
+
+CONTROL_PERIOD_S = 0.1  # 10 Hz heartbeat + setpoints
+INIT_STREAM_STEPS = 15  # stream setpoints 1.5 s before requesting offboard + arm
+LOG_EVERY_STEPS = 10  # throttle state logs / arm retries to 1 Hz
+ACCEPTANCE_RADIUS_M = 0.50  # waypoint arrival tolerance
+INSPECT_HOVER_S = 6.0  # hover per waypoint so open targets get multiple frames
+TOUCHDOWN_ALT_M = 0.2
+GEOFENCE_BREACH_MARGIN_M = 0.3
+
+# Detection gates
+DETECT_MIN_ALT_M = 2.5
+MAX_TILT_RAD = 0.06  # ~3.5 deg: camera/odom lag shifts at low Gazebo RTF
+DETECT_WINDOW_S = 2.0  # 2 hits per class within this window (tolerates 1-frame gaps)
+PIN_DEDUP_M = 2.0
+
+# PX4 VEHICLE_CMD_DO_SET_MODE params for offboard
+PX4_CUSTOM_MODE_ENABLED = 1.0
+PX4_MAIN_MODE_OFFBOARD = 6.0
+
+PIN_MARKER_Z = 0.15
+PIN_MARKER_SCALE = 0.35
+PIN_MARKER_ALPHA = 0.95
 
 
 class ScoutState(Enum):
@@ -104,22 +136,17 @@ class AerialScoutNode(Node):
         self.debug_img_pub = self.create_publisher(
             Image, "/drone/camera/detections", 10
         )
-
-        # Stage 7.2/7.5: 2 hits per class within window (not only consecutive frames)
-        self._pending = {}  # cls -> (x, y, count, first_t)
-        self.detect_window_s = 2.0  # tolerate 1-frame gaps from tilt/RTF
-        self.inspect_hover_s = 6.0  # longer hover so open targets get multiple frames
+        self.confirmer = DetectionConfirmer(window_s=DETECT_WINDOW_S)
 
         # ------------------------------------------------------------------
-        # Drone State Variables
+        # Drone state (PX4 local NED)
         # ------------------------------------------------------------------
         self.current_state = ScoutState.INIT
-        self.pos_x = 0.0
-        self.pos_y = 0.0
-        self.pos_z = 0.0
+        self.pos_x = 0.0  # north
+        self.pos_y = 0.0  # east
+        self.pos_z = 0.0  # down
         self.nav_state = 0
         self.arming_state = 0
-        self.yaw = 0.0
         self.detected_pins = []  # List of (x, y, cls) in shared_map
         self.q = (1.0, 0.0, 0.0, 0.0)  # (w, x, y, z)
 
@@ -131,46 +158,39 @@ class AerialScoutNode(Node):
 
         # PX4 NED frame: negative is UP
         self.cruise_altitude = -drone.cruise_altitude_m
-        self.acceptance_radius = 0.50  # meters (waypoint arrival tolerance)
-
-        # Software geofence in Gazebo ENU
-        self.geofence_x_min = drone.geofence.x_min
-        self.geofence_x_max = drone.geofence.x_max
-        self.geofence_y_min = drone.geofence.y_min
-        self.geofence_y_max = drone.geofence.y_max
-        self.geofence_max_alt = drone.geofence.max_alt_m
+        self.takeoff_clearance = drone.takeoff_clearance_m
+        self.geofence = drone.geofence
 
         # PX4 local frame origin = drone spawn pose
         self.spawn_gazebo_x = drone.spawn.x
         self.spawn_gazebo_y = drone.spawn.y
 
-        self.house_waypoints = list(drone.waypoints)
-
-        # ------------------------------------------------------------------
-        # Coordinate Frame Conversion: Gazebo (ENU) -> PX4 Local (NED)
-        # ------------------------------------------------------------------
-        # Gazebo ENU: X_gazebo = East,  Y_gazebo = North, Z_gazebo = Up
-        # PX4 NED:    X_px4 = North,    Y_px4 = East,     Z_px4 = Down
-        # Therefore:
-        #   X_px4 =  (Y_gazebo - Y_spawn)  [North displacement]
-        #   Y_px4 =  (X_gazebo - X_spawn)  [East displacement]
-        # ------------------------------------------------------------------
+        # Tour waypoints converted to PX4 NED (north, east)
         self.waypoints = [
-            (gy - self.spawn_gazebo_y, gx - self.spawn_gazebo_x)
-            for (gx, gy) in self.house_waypoints
+            frames.enu_to_ned(gx, gy, self.spawn_gazebo_x, self.spawn_gazebo_y)
+            for (gx, gy) in drone.waypoints
         ]
         self.current_wp_idx = 0
         self.inspect_start_time = None
 
-        # ------------------------------------------------------------------
-        # 10 Hz Control Loop Timer (Heartbeat + Trajectory)
-        # ------------------------------------------------------------------
+        self._state_handlers = {
+            ScoutState.INIT: self._state_init,
+            ScoutState.TAKEOFF: self._state_takeoff,
+            ScoutState.CRUISE: self._state_cruise,
+            ScoutState.INSPECT: self._state_inspect,
+            ScoutState.RETURN_HOME: self._state_return_home,
+            ScoutState.LAND: self._state_land,
+        }
+
         self.timer_step = 0
-        self.timer = self.create_timer(0.1, self._control_loop)
+        self.timer = self.create_timer(CONTROL_PERIOD_S, self._control_loop)
         self.get_logger().info(
             "🚁 Aerial Scout Node initialized. Ready to commence reconnaissance."
         )
 
+    # ------------------------------------------------------------------
+    # PX4 inputs
+    # ------------------------------------------------------------------
     def _status_cb(self, msg: VehicleStatus):
         self.nav_state = msg.nav_state
         self.arming_state = msg.arming_state
@@ -181,33 +201,25 @@ class AerialScoutNode(Node):
         self.pos_y = msg.position[1]
         self.pos_z = msg.position[2]
         self.q = (float(msg.q[0]), float(msg.q[1]), float(msg.q[2]), float(msg.q[3]))
-        w, x, y, z = float(msg.q[0]), float(msg.q[1]), float(msg.q[2]), float(msg.q[3])
-        self.yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
+    @property
+    def altitude(self) -> float:
+        """Height above ground (m, positive up)."""
+        return -self.pos_z
+
+    # ------------------------------------------------------------------
+    # Pin output
+    # ------------------------------------------------------------------
     def _publish_pin_markers(self):
         """RViz: red spheres=enemy, orange=medical."""
         arr = MarkerArray()
         stamp = self.get_clock().now().to_msg()
         for i, (px, py, cls) in enumerate(self.detected_pins):
-            m = Marker()
-            m.header.stamp = stamp
-            m.header.frame_id = "shared_map"
-            m.ns = "detected_pins"
-            m.id = i
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.pose.position.x = float(px)
-            m.pose.position.y = float(py)
-            m.pose.position.z = 0.15
-            m.pose.orientation.w = 1.0
-            m.scale.x = m.scale.y = m.scale.z = 0.35
-            cr, cg, cb = CLASS_COLOR.get(cls, CLASS_COLOR["enemy"])
-            m.color.r = cr
-            m.color.g = cg
-            m.color.b = cb
-            m.color.a = 0.95
-            m.lifetime.sec = 0
-            arr.markers.append(m)
+            rgb = CLASS_COLOR.get(cls, CLASS_COLOR[ENEMY])
+            arr.markers.append(sphere_marker(
+                "shared_map", stamp, "detected_pins", i, px, py, PIN_MARKER_Z,
+                PIN_MARKER_SCALE, (*rgb, PIN_MARKER_ALPHA),
+            ))
         self.detected_pins_markers_pub.publish(arr)
 
     def _publish_detected_pin(self, x: float, y: float, cls: str):
@@ -220,118 +232,56 @@ class AerialScoutNode(Node):
             )
             return
         name, mx, my, cls = snapped
-        for px, py, c in self.detected_pins:
-            if c == cls and math.hypot(mx - px, my - py) < 2.0:
-                return
+        if is_duplicate_pin(mx, my, cls, self.detected_pins, PIN_DEDUP_M):
+            return
         self.detected_pins.append((mx, my, cls))
 
-        pin_array = PoseArray()
-        pin_array.header.stamp = self.get_clock().now().to_msg()
-        pin_array.header.frame_id = "shared_map"
-        for px, py, c in self.detected_pins:
-            p = Pose()
-            p.position.x = float(px)
-            p.position.y = float(py)
-            p.position.z = z_from_class(c)
-            pin_array.poses.append(p)
-
-        self.detected_pins_pub.publish(pin_array)
+        stamp = self.get_clock().now().to_msg()
+        self.detected_pins_pub.publish(
+            pin_pose_array("shared_map", stamp, self.detected_pins)
+        )
         self._publish_pin_markers()
         self.get_logger().info(
             f"🎯 [CAMERA DETECTED] {cls} → {name} ({mx:.2f}, {my:.2f}) -> /detected_pins"
         )
 
-    def _accept_detection_candidate(self, world_x: float, world_y: float, cls: str):
-        """Need 2 hits near the same place within detect_window_s (per class)."""
-        now = time.time()
-        pending = self._pending.get(cls)
-        if pending is None:
-            self._pending[cls] = (world_x, world_y, 1, now)
-            return
-        px, py, count, first_t = pending
-        if now - first_t > self.detect_window_s:
-            self._pending[cls] = (world_x, world_y, 1, now)
-            return
-        if math.hypot(world_x - px, world_y - py) < 1.0:
-            count += 1
-            if count >= 2:
-                mid_x = 0.5 * (px + world_x)
-                mid_y = 0.5 * (py + world_y)
-                self._publish_detected_pin(mid_x, mid_y, cls)
-                del self._pending[cls]
-            else:
-                self._pending[cls] = (px, py, count, first_t)
-        else:
-            self._pending[cls] = (world_x, world_y, 1, now)
-
+    # ------------------------------------------------------------------
+    # Camera detection
+    # ------------------------------------------------------------------
     def _camera_cb(self, msg: Image):
-        # Stage 7.2: detect in CRUISE + INSPECT. Edge reject + 2-hit time-window
-        # confirm + tilt gate (strict center cyan gate removed — blocked real dets).
+        # Detect in CRUISE + INSPECT. Edge reject + 2-hit time-window confirm +
+        # tilt gate (strict center cyan gate removed — blocked real dets).
         if self.current_state not in (ScoutState.CRUISE, ScoutState.INSPECT):
             return
-        h = -self.pos_z
-        if h < 2.5:
+        h = self.altitude
+        if h < DETECT_MIN_ALT_M:
             return
-
-        # Gate on nearly-level flight (< ~3.5 deg tilt) to avoid camera/odom lag
-        # shifts at low Gazebo RTF
-        w, qx, qy, qz = self.q
-        roll = math.atan2(2.0 * (w * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
-        sin_p = max(-1.0, min(1.0, 2.0 * (w * qy - qz * qx)))
-        pitch = math.asin(sin_p)
-        if abs(roll) > 0.06 or abs(pitch) > 0.06:
+        if not frames.is_level(self.q, MAX_TILT_RAD):
             return
 
         img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
         hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
         debug_img = img.copy()
 
-        cx, cy, f = 160.0, 120.0, 265.7
-
-        w, qx, qy, qz = self.q
-        # 3x3 Rotation Matrix R(q): body -> PX4 NED
-        r00 = 1.0 - 2.0 * (qy * qy + qz * qz)
-        r01 = 2.0 * (qx * qy - qz * w)
-        r02 = 2.0 * (qx * qz + qy * w)
-        r10 = 2.0 * (qx * qy + qz * w)
-        r11 = 1.0 - 2.0 * (qx * qx + qz * qz)
-        r12 = 2.0 * (qy * qz - qx * w)
-        r20 = 2.0 * (qx * qz - qy * w)
-        r21 = 2.0 * (qy * qz + qx * w)
-        r22 = 1.0 - 2.0 * (qx * qx + qy * qy)
-
         for cls, mask in masks_from_hsv(hsv).items():
             need = MIN_MEDICAL_BLOB_AREA if cls == MEDICAL else MIN_BLOB_AREA
             blob = largest_blob(mask, need)
             if blob is None:
                 continue
-            _area, u, v, (x_b, y_b, w_b, h_b) = blob
-            if not (25.0 <= u <= 295.0 and 25.0 <= v <= 215.0):
+            _area, u, v, bbox = blob
+            if not in_frame_interior(u, v):
                 continue
+            self._draw_blob(debug_img, cls, u, v, bbox)
 
-            cr, cg, cb = CLASS_COLOR[cls]
-            cv2.rectangle(
-                debug_img,
-                (x_b, y_b),
-                (x_b + w_b, y_b + h_b),
-                (int(cr * 255), int(cg * 255), int(cb * 255)),
-                2,
+            ground = pixel_to_ground(u, v, self.q, h, self.pos_x, self.pos_y)
+            if ground is None:
+                continue
+            world_x, world_y = frames.ned_to_enu(
+                ground[0], ground[1], self.spawn_gazebo_x, self.spawn_gazebo_y
             )
-            cv2.circle(debug_img, (int(u), int(v)), 4, (0, 255, 255), -1)
-
-            rx_b = -(v - cy) / f
-            ry_b = (u - cx) / f
-            rz_b = 1.0
-            rx_n = r00 * rx_b + r01 * ry_b + r02 * rz_b
-            ry_n = r10 * rx_b + r11 * ry_b + r12 * rz_b
-            rz_n = r20 * rx_b + r21 * ry_b + r22 * rz_b
-            if rz_n <= 0.2:
-                continue
-
-            t = h / rz_n
-            world_x = self.spawn_gazebo_x + (self.pos_y + t * ry_n)
-            world_y = self.spawn_gazebo_y + (self.pos_x + t * rx_n)
-            self._accept_detection_candidate(world_x, world_y, cls)
+            confirmed = self.confirmer.observe(world_x, world_y, cls, time.time())
+            if confirmed is not None:
+                self._publish_detected_pin(confirmed[0], confirmed[1], cls)
 
         out_msg = Image()
         out_msg.header = msg.header
@@ -341,6 +291,25 @@ class AerialScoutNode(Node):
         out_msg.step = msg.width * 3
         out_msg.data = debug_img.tobytes()
         self.debug_img_pub.publish(out_msg)
+
+    @staticmethod
+    def _draw_blob(img, cls, u, v, bbox):
+        x_b, y_b, w_b, h_b = bbox
+        cr, cg, cb = CLASS_COLOR[cls]
+        cv2.rectangle(
+            img,
+            (x_b, y_b),
+            (x_b + w_b, y_b + h_b),
+            (int(cr * 255), int(cg * 255), int(cb * 255)),
+            2,
+        )
+        cv2.circle(img, (int(u), int(v)), 4, (0, 255, 255), -1)
+
+    # ------------------------------------------------------------------
+    # PX4 outputs
+    # ------------------------------------------------------------------
+    def _now_us(self) -> int:
+        return int(self.get_clock().now().nanoseconds / 1000)
 
     def send_cmd(self, command, param1=0.0, param2=0.0):
         cmd = VehicleCommand()
@@ -352,7 +321,7 @@ class AerialScoutNode(Node):
         cmd.source_system = 1
         cmd.source_component = 1
         cmd.from_external = True
-        cmd.timestamp = int(self.get_clock().now().nanoseconds / 1000)
+        cmd.timestamp = self._now_us()
         self.vehicle_cmd_pub.publish(cmd)
 
     def publish_offboard_heartbeat(self):
@@ -362,43 +331,32 @@ class AerialScoutNode(Node):
         msg.acceleration = False
         msg.attitude = False
         msg.body_rate = False
-        msg.timestamp = int(self.get_clock().now().nanoseconds / 1000)
+        msg.timestamp = self._now_us()
         self.offboard_mode_pub.publish(msg)
 
     def _clamp_to_geofence(self, px4_x: float, px4_y: float, px4_z: float):
         """Clamp PX4 NED setpoint to the Gazebo ENU imaginary geofence."""
-        gx = self.spawn_gazebo_x + px4_y
-        gy = self.spawn_gazebo_y + px4_x
+        gx, gy = frames.ned_to_enu(px4_x, px4_y, self.spawn_gazebo_x, self.spawn_gazebo_y)
         alt = -px4_z
-
-        clamped_gx = max(self.geofence_x_min, min(self.geofence_x_max, gx))
-        clamped_gy = max(self.geofence_y_min, min(self.geofence_y_max, gy))
-        clamped_alt = min(self.geofence_max_alt, alt)
-
-        if (clamped_gx, clamped_gy, clamped_alt) != (gx, gy, alt):
+        clamped = frames.clamp_to_geofence(gx, gy, alt, self.geofence)
+        if clamped != (gx, gy, alt):
             self.get_logger().warn(
                 f"🛡️ Geofence clamped setpoint ({gx:.2f}, {gy:.2f}, z={alt:.2f}) -> "
-                f"({clamped_gx:.2f}, {clamped_gy:.2f}, z={clamped_alt:.2f})",
+                f"({clamped[0]:.2f}, {clamped[1]:.2f}, z={clamped[2]:.2f})",
                 throttle_duration_sec=2.0,
             )
-
-        return (
-            clamped_gy - self.spawn_gazebo_y,
-            clamped_gx - self.spawn_gazebo_x,
-            -clamped_alt,
+        north, east = frames.enu_to_ned(
+            clamped[0], clamped[1], self.spawn_gazebo_x, self.spawn_gazebo_y
         )
+        return north, east, -clamped[2]
 
-    def _is_outside_geofence(self, margin: float = 0.3) -> bool:
+    def _is_outside_geofence(self) -> bool:
         """Return True if current drone pose exceeds the ENU geofence."""
-        gx = self.spawn_gazebo_x + self.pos_y
-        gy = self.spawn_gazebo_y + self.pos_x
-        alt = -self.pos_z
-        return (
-            gx < self.geofence_x_min - margin
-            or gx > self.geofence_x_max + margin
-            or gy < self.geofence_y_min - margin
-            or gy > self.geofence_y_max + margin
-            or alt > self.geofence_max_alt + margin
+        gx, gy = frames.ned_to_enu(
+            self.pos_x, self.pos_y, self.spawn_gazebo_x, self.spawn_gazebo_y
+        )
+        return frames.outside_geofence(
+            gx, gy, self.altitude, self.geofence, GEOFENCE_BREACH_MARGIN_M
         )
 
     def publish_position_setpoint(self, x, y, z, yaw=0.0):
@@ -406,18 +364,16 @@ class AerialScoutNode(Node):
         sp = TrajectorySetpoint()
         sp.position = [float(cx), float(cy), float(cz)]
         sp.yaw = float(yaw)
-        sp.timestamp = int(self.get_clock().now().nanoseconds / 1000)
+        sp.timestamp = self._now_us()
         self.trajectory_pub.publish(sp)
 
+    # ------------------------------------------------------------------
+    # State machine (10 Hz)
+    # ------------------------------------------------------------------
     def _control_loop(self):
-        # 1. Always publish heartbeat
         self.publish_offboard_heartbeat()
         self.timer_step += 1
 
-        # Current altitude (positive height above ground)
-        current_altitude = -self.pos_z
-
-        # Imaginary Geofence Breach Guard during active flight
         if (
             self.current_state in (ScoutState.CRUISE, ScoutState.INSPECT)
             and self._is_outside_geofence()
@@ -428,120 +384,93 @@ class AerialScoutNode(Node):
             )
             self.current_state = ScoutState.RETURN_HOME
 
-        # -------------------------------------------------------------
-        # STATE 0: INIT (Wait 1.5s for DDS stream, then switch to Offboard & Arm)
-        # -------------------------------------------------------------
-        if self.current_state == ScoutState.INIT:
-            # Hold current position while starting offboard stream
-            self.publish_position_setpoint(0.0, 0.0, self.pos_z)
+        handler = self._state_handlers.get(self.current_state)
+        if handler is not None:
+            handler()
 
-            if self.timer_step >= 15:  # 1.5s of stream
-                is_offboard = self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
-                is_armed = self.arming_state == VehicleStatus.ARMING_STATE_ARMED
+    def _log_tick(self) -> bool:
+        return self.timer_step % LOG_EVERY_STEPS == 0
 
-                if is_offboard and is_armed:
-                    self.get_logger().info(
-                        "🚁 Offboard & Armed confirmed! Taking off..."
-                    )
-                    self.current_state = ScoutState.TAKEOFF
-                elif self.timer_step % 10 == 0:
-                    self.get_logger().info(
-                        f"🚁 Switching to Offboard & Arming (nav={self.nav_state}, "
-                        f"arm={self.arming_state})..."
-                    )
-                    if not is_offboard:
-                        self.send_cmd(
-                            VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
-                            param1=1.0,
-                            param2=6.0,
-                        )
-                    if not is_armed:
-                        self.send_cmd(
-                            VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
-                            param1=1.0,
-                        )
+    def _state_init(self):
+        """Stream setpoints, then request offboard mode and arming until both hold."""
+        self.publish_position_setpoint(0.0, 0.0, self.pos_z)
+        if self.timer_step < INIT_STREAM_STEPS:
+            return
 
-        # -------------------------------------------------------------
-        # STATE 1: TAKEOFF (Climb vertically to safe cruise altitude)
-        # -------------------------------------------------------------
-        elif self.current_state == ScoutState.TAKEOFF:
-            # Command vertical climb to cruise altitude while locking horizontal (0, 0)
-            self.publish_position_setpoint(0.0, 0.0, self.cruise_altitude)
-
-            # Strict safety gate: must reach at least 3.0m vertically before horizontal travel
-            if current_altitude >= 3.0:
-                self.get_logger().info(
-                    f"✅ Safe clearance reached! Altitude: {current_altitude:.2f}m. "
-                    "Commencing room tour."
-                )
-                self.current_state = ScoutState.CRUISE
-            elif self.timer_step % 10 == 0:
-                self.get_logger().info(
-                    f"⏳ Climbing vertically... Current altitude: {current_altitude:.2f}m / "
-                    f"{-self.cruise_altitude:.2f}m target. Holding (0,0)."
-                )
-
-        # -------------------------------------------------------------
-        # STATE 2: CRUISE (Navigate to current room waypoint)
-        # -------------------------------------------------------------
-        elif self.current_state == ScoutState.CRUISE:
-            target_x, target_y = self.waypoints[self.current_wp_idx]
-            self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
-
-            # Compute horizontal distance to waypoint
-            dist = ((self.pos_x - target_x) ** 2 + (self.pos_y - target_y) ** 2) ** 0.5
-            if dist < self.acceptance_radius:
-                self.get_logger().info(
-                    f"🔎 Reached Room Waypoint {self.current_wp_idx + 1}/{len(self.waypoints)} "
-                    f"at ({target_x:.2f}, {target_y:.2f}). Inspecting room..."
-                )
-                self.inspect_start_time = time.time()
-                self.current_state = ScoutState.INSPECT
-
-        # -------------------------------------------------------------
-        # STATE 3: INSPECT (Hover; camera may pin while level)
-        # -------------------------------------------------------------
-        elif self.current_state == ScoutState.INSPECT:
-            target_x, target_y = self.waypoints[self.current_wp_idx]
-            # Hold position rock-solid
-            self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
-
-            # Longer hover → more frames for time-window red confirm
-            if time.time() - self.inspect_start_time >= self.inspect_hover_s:
-                # Move to next waypoint or return home
-                self.current_wp_idx += 1
-                if self.current_wp_idx < len(self.waypoints):
-                    self.current_state = ScoutState.CRUISE
-                else:
-                    self.get_logger().info(
-                        "🏁 All rooms surveyed! Returning to home base..."
-                    )
-                    self.current_state = ScoutState.RETURN_HOME
-
-        # -------------------------------------------------------------
-        # STATE 4: RETURN HOME (Fly back to origin 0, 0)
-        # -------------------------------------------------------------
-        elif self.current_state == ScoutState.RETURN_HOME:
-            self.publish_position_setpoint(0.0, 0.0, self.cruise_altitude)
-
-            dist_home = (self.pos_x**2 + self.pos_y**2) ** 0.5
-            if dist_home < self.acceptance_radius:
-                self.get_logger().info("🏠 Overhead home base. Landing...")
-                self.send_cmd(VehicleCommand.VEHICLE_CMD_NAV_LAND)
-                self.current_state = ScoutState.LAND
-
-        # -------------------------------------------------------------
-        # STATE 5: LANDING
-        # -------------------------------------------------------------
-        elif self.current_state == ScoutState.LAND:
-            if current_altitude < 0.2:
-                self.get_logger().info(
-                    "✅ Touchdown confirmed. Disarming. Mission Complete!"
-                )
+        is_offboard = self.nav_state == VehicleStatus.NAVIGATION_STATE_OFFBOARD
+        is_armed = self.arming_state == VehicleStatus.ARMING_STATE_ARMED
+        if is_offboard and is_armed:
+            self.get_logger().info("🚁 Offboard & Armed confirmed! Taking off...")
+            self.current_state = ScoutState.TAKEOFF
+        elif self._log_tick():
+            self.get_logger().info(
+                f"🚁 Switching to Offboard & Arming (nav={self.nav_state}, "
+                f"arm={self.arming_state})..."
+            )
+            if not is_offboard:
                 self.send_cmd(
-                    VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=0.0
+                    VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+                    param1=PX4_CUSTOM_MODE_ENABLED,
+                    param2=PX4_MAIN_MODE_OFFBOARD,
                 )
-                self.current_state = ScoutState.DONE
+            if not is_armed:
+                self.send_cmd(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=1.0)
+
+    def _state_takeoff(self):
+        """Climb straight up over home; start the tour once clear of the walls."""
+        self.publish_position_setpoint(0.0, 0.0, self.cruise_altitude)
+        altitude = self.altitude
+        if altitude >= self.takeoff_clearance:
+            self.get_logger().info(
+                f"✅ Safe clearance reached! Altitude: {altitude:.2f}m. "
+                "Commencing room tour."
+            )
+            self.current_state = ScoutState.CRUISE
+        elif self._log_tick():
+            self.get_logger().info(
+                f"⏳ Climbing vertically... Current altitude: {altitude:.2f}m / "
+                f"{-self.cruise_altitude:.2f}m target. Holding (0,0)."
+            )
+
+    def _state_cruise(self):
+        """Fly to the current waypoint; start inspecting on arrival."""
+        target_x, target_y = self.waypoints[self.current_wp_idx]
+        self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
+        if math.hypot(self.pos_x - target_x, self.pos_y - target_y) < ACCEPTANCE_RADIUS_M:
+            self.get_logger().info(
+                f"🔎 Reached Room Waypoint {self.current_wp_idx + 1}/{len(self.waypoints)} "
+                f"at ({target_x:.2f}, {target_y:.2f}). Inspecting room..."
+            )
+            self.inspect_start_time = time.time()
+            self.current_state = ScoutState.INSPECT
+
+    def _state_inspect(self):
+        """Hover over the waypoint, then go to the next one or home."""
+        target_x, target_y = self.waypoints[self.current_wp_idx]
+        self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
+        if time.time() - self.inspect_start_time < INSPECT_HOVER_S:
+            return
+        self.current_wp_idx += 1
+        if self.current_wp_idx < len(self.waypoints):
+            self.current_state = ScoutState.CRUISE
+        else:
+            self.get_logger().info("🏁 All rooms surveyed! Returning to home base...")
+            self.current_state = ScoutState.RETURN_HOME
+
+    def _state_return_home(self):
+        """Fly back over the spawn point, then command PX4 to land."""
+        self.publish_position_setpoint(0.0, 0.0, self.cruise_altitude)
+        if math.hypot(self.pos_x, self.pos_y) < ACCEPTANCE_RADIUS_M:
+            self.get_logger().info("🏠 Overhead home base. Landing...")
+            self.send_cmd(VehicleCommand.VEHICLE_CMD_NAV_LAND)
+            self.current_state = ScoutState.LAND
+
+    def _state_land(self):
+        """Disarm once on the ground."""
+        if self.altitude < TOUCHDOWN_ALT_M:
+            self.get_logger().info("✅ Touchdown confirmed. Disarming. Mission Complete!")
+            self.send_cmd(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, param1=0.0)
+            self.current_state = ScoutState.DONE
 
 
 def main(args=None):

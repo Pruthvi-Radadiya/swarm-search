@@ -19,6 +19,7 @@ drone:
   model_name: x500_downward_cam
   spawn: {x: 0.5, y: -3.2, z: 0.2}
   cruise_altitude_m: 3.2  # clears the 2.5 m walls
+  takeoff_clearance_m: 3.0  # climb vertically to this before the tour starts
   # Software geofence: house + ~1 m margin, 5 m ceiling
   geofence: {x_min: -8.5, x_max: 8.5, y_min: -6.0, y_max: 6.5, max_alt_m: 5.0}
   # Room-by-room tour (x, y)

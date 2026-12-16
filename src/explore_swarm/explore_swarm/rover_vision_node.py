@@ -10,19 +10,27 @@ TB3_3 discovers only (no confirm). See ≠ solved.
 
 from __future__ import annotations
 
-import math
+from pathlib import Path
 import subprocess
+import tempfile
 import threading
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist
+from geometry_msgs.msg import PoseArray, PoseStamped, Twist
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Image
 from tf2_ros import Buffer, TransformListener
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
 
+from explore_swarm.core import ground_vision as gv
+from explore_swarm.core.frames import yaw_from_quat
+from explore_swarm.msg_builders import (
+    delete_all_marker,
+    pin_pose_array,
+    sphere_marker,
+)
 from explore_swarm.pin_classes import (
     CLASS_COLOR,
     ROVER_ROLE,
@@ -33,26 +41,16 @@ from explore_swarm.pin_classes import (
 )
 from explore_swarm.scenario import load_scenario
 
-DISCOVER_RANGE_M = 2.5
-ACTION_RANGE_M = 1.0
-SPIN_RANGE_M = 1.3  # face/spin when this close to role pin without seeing color
-OPP_DEDUP_M = 2.0
-OPP_MIN_INTERVAL_S = 0.25
+OPP_MIN_INTERVAL_S = 0.25  # per-rover rate limit on opportunistic discovers
 MIN_BLOB_AREA = 400
 SCAN_MAX_S = 12.0  # max face+spin time per approach
 GZ_WORLD = load_scenario().world  # gz service /world/<name>/...
 
-
-def _yaw_from_quat(qx, qy, qz, qw) -> float:
-    return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
-
-
-def _wrap_pi(a: float) -> float:
-    while a > math.pi:
-        a -= 2.0 * math.pi
-    while a < -math.pi:
-        a += 2.0 * math.pi
-    return a
+PIN_MARKER_Z = 0.2
+PIN_MARKER_SCALE = 0.35
+PIN_MARKER_ALPHA = 0.95
+CONFIRMED_MARKER_SCALE = 0.4
+CONFIRMED_RGBA = (0.1, 0.9, 0.2, 0.95)
 
 
 class RoverVisionNode(Node):
@@ -100,72 +98,32 @@ class RoverVisionNode(Node):
             "face/spin on arrive; TB3_1 enemy / TB3_2 medical confirm"
         )
 
+    def _snapshot(self):
+        """Return (confirmed, active + discovered pins), copied under the lock."""
+        with self._lock:
+            return list(self.confirmed), list(self.active_pins) + list(self.discovered_pins)
+
     def _on_pins(self, msg: PoseArray):
         incoming = [
             (float(p.position.x), float(p.position.y), class_from_z(p.position.z))
             for p in msg.poses
         ]
-        changed = False
         with self._lock:
-            confirmed = list(self.confirmed)
-            known = list(self.active_pins) + list(self.discovered_pins)
-            for px, py, cls in incoming:
-                if any(math.hypot(px - cx, py - cy) < 1.0 for cx, cy in confirmed):
-                    continue
-                if any(math.hypot(px - kx, py - ky) < OPP_DEDUP_M for kx, ky, _ in known):
-                    continue
-                self.active_pins.append((px, py, cls))
-                known.append((px, py, cls))
-                changed = True
-        if changed:
+            fresh = gv.new_pins(
+                incoming, self.active_pins + self.discovered_pins, self.confirmed
+            )
+            self.active_pins.extend(fresh)
+        if fresh:
             self._publish_all_pin_markers()
-
-    def _all_pins(self):
-        with self._lock:
-            return list(self.active_pins) + list(self.discovered_pins)
 
     def _robot_pose_yaw(self, ns: str):
         t = self.tf_buffer.lookup_transform("shared_map", f"{ns}/base_footprint", Time())
         tr = t.transform.translation
         q = t.transform.rotation
-        yaw = _yaw_from_quat(q.x, q.y, q.z, q.w)
-        return tr.x, tr.y, yaw
+        return tr.x, tr.y, yaw_from_quat(q.x, q.y, q.z, q.w)
 
-    def _nearest_pin(self, rx: float, ry: float, prefer_cls: str | None = None):
-        with self._lock:
-            confirmed = list(self.confirmed)
-        pins = self._all_pins()
-        best = None
-        best_d = DISCOVER_RANGE_M
-        for px, py, cls in pins:
-            if prefer_cls is not None and cls != prefer_cls:
-                continue
-            if any(math.hypot(px - cx, py - cy) < 1.0 for cx, cy in confirmed):
-                continue
-            d = math.hypot(px - rx, py - ry)
-            if d < best_d:
-                best_d = d
-                best = (px, py, cls)
-        return best, best_d
-
-    def _nearest_world_marker(self, rx: float, ry: float, seen: set[str]):
-        with self._lock:
-            confirmed = list(self.confirmed)
-        pins = self._all_pins()
-        best = None
-        best_d = DISCOVER_RANGE_M
-        for name, mx, my, cls in WORLD_MARKERS:
-            if cls not in seen:
-                continue
-            if any(math.hypot(mx - cx, my - cy) < OPP_DEDUP_M for cx, cy in confirmed):
-                continue
-            if any(math.hypot(mx - px, my - py) < OPP_DEDUP_M for px, py, _ in pins):
-                continue
-            d = math.hypot(mx - rx, my - ry)
-            if d < best_d:
-                best_d = d
-                best = (name, mx, my, cls)
-        return best, best_d
+    def _now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
 
     def _stop_scan(self, ns: str):
         if self._scanning.get(ns):
@@ -175,7 +133,7 @@ class RoverVisionNode(Node):
 
     def _face_or_spin(self, ns: str, rx: float, ry: float, yaw: float, px: float, py: float):
         """Turn toward pin; if already facing, keep slow spin to catch under-table FOV."""
-        now = self.get_clock().now().nanoseconds * 1e-9
+        now = self._now_s()
         if not self._scanning[ns]:
             self._scanning[ns] = True
             self._scan_until[ns] = now + SCAN_MAX_S
@@ -185,14 +143,8 @@ class RoverVisionNode(Node):
         if now > self._scan_until[ns]:
             self._stop_scan(ns)
             return
-
-        desired = math.atan2(py - ry, px - rx)
-        err = _wrap_pi(desired - yaw)
         tw = Twist()
-        if abs(err) > 0.3:
-            tw.angular.z = 0.75 * (1.0 if err > 0 else -1.0)
-        else:
-            tw.angular.z = 0.45  # sweep while roughly facing
+        tw.angular.z = gv.scan_turn_rate(rx, ry, yaw, px, py)
         self.cmd_pubs[ns].publish(tw)
 
     def _camera_cb(self, ns: str, msg: Image):
@@ -205,34 +157,37 @@ class RoverVisionNode(Node):
         seen = classes_visible(img, MIN_BLOB_AREA)
         role = ROVER_ROLE.get(ns)
 
-        # Path A — confirm when role pin close + color in FOV
+        # Path A — role rover near its pin: confirm if the color is in view,
+        # else face/spin (Nav2 already brought it there)
         if role is not None:
-            pin, dist = self._nearest_pin(rx, ry, prefer_cls=role)
-            if pin is not None and dist <= ACTION_RANGE_M and pin[2] in seen:
+            confirmed, pins = self._snapshot()
+            pin, dist = gv.nearest_pin(rx, ry, pins, confirmed, prefer_cls=role)
+            action = gv.role_action(pin, dist, seen)
+            if action == gv.CONFIRM:
                 self._stop_scan(ns)
                 self._confirm(ns, pin[0], pin[1], pin[2], dist)
                 return
-            # Within action range but color not in FOV — face then spin (Nav2 already there)
-            if pin is not None and dist <= ACTION_RANGE_M and pin[2] not in seen:
+            if action == gv.SCAN:
                 self._face_or_spin(ns, rx, ry, yaw, pin[0], pin[1])
-            elif pin is None or dist > SPIN_RANGE_M:
+            elif action == gv.STOP_SCAN:
                 self._stop_scan(ns)
 
         if not seen:
             return
 
         # Path B — opportunistic discover (any rover, any seen class)
-        now = self.get_clock().now().nanoseconds * 1e-9
+        now = self._now_s()
         if now - self._last_opp_t.get(ns, 0.0) < OPP_MIN_INTERVAL_S:
             return
         self._last_opp_t[ns] = now
 
-        marker, mdist = self._nearest_world_marker(rx, ry, seen)
+        confirmed, pins = self._snapshot()
+        marker, mdist = gv.nearest_new_marker(rx, ry, WORLD_MARKERS, seen, pins, confirmed)
         if marker is None:
             return
         name, mx, my, cls = marker
         self._discover_pin(ns, name, mx, my, cls, mdist)
-        if mdist <= ACTION_RANGE_M and role == cls:
+        if mdist <= gv.ACTION_RANGE_M and role == cls:
             self._stop_scan(ns)
             self._confirm(ns, mx, my, cls, mdist)
 
@@ -240,25 +195,14 @@ class RoverVisionNode(Node):
         self, ns: str, name: str, x: float, y: float, cls: str, dist: float
     ):
         with self._lock:
-            if any(math.hypot(x - cx, y - cy) < OPP_DEDUP_M for cx, cy in self.confirmed):
+            if gv.near_any(x, y, self.confirmed, gv.OPP_DEDUP_M):
                 return
-            if any(
-                math.hypot(x - px, y - py) < OPP_DEDUP_M
-                for px, py, _ in (self.active_pins + self.discovered_pins)
-            ):
+            if gv.near_any(x, y, self.active_pins + self.discovered_pins, gv.OPP_DEDUP_M):
                 return
             self.discovered_pins.append((x, y, cls))
 
-        pa = PoseArray()
-        pa.header.stamp = self.get_clock().now().to_msg()
-        pa.header.frame_id = "shared_map"
-        pose = Pose()
-        pose.position.x = float(x)
-        pose.position.y = float(y)
-        pose.position.z = z_from_class(cls)
-        pose.orientation.w = 1.0
-        pa.poses.append(pose)
-        self.detect_pub.publish(pa)
+        stamp = self.get_clock().now().to_msg()
+        self.detect_pub.publish(pin_pose_array("shared_map", stamp, [(x, y, cls)]))
         self._publish_all_pin_markers()
         self.get_logger().info(
             f"🔎 [DISCOVER] {ns} saw {cls} near {name} at {dist:.2f}m → "
@@ -267,7 +211,7 @@ class RoverVisionNode(Node):
 
     def _confirm(self, ns: str, x: float, y: float, cls: str, dist: float):
         with self._lock:
-            if any(math.hypot(x - cx, y - cy) < 1.0 for cx, cy in self.confirmed):
+            if gv.near_any(x, y, self.confirmed, gv.CONFIRMED_MATCH_M):
                 return
             self.confirmed.append((x, y))
 
@@ -290,33 +234,14 @@ class RoverVisionNode(Node):
     def _publish_all_pin_markers(self):
         """Aerial + rover discovers on one topic so RViz always shows every cue."""
         arr = MarkerArray()
-        delete = Marker()
-        delete.action = Marker.DELETEALL
-        arr.markers.append(delete)
+        arr.markers.append(delete_all_marker())
         stamp = self.get_clock().now().to_msg()
-        with self._lock:
-            confirmed = list(self.confirmed)
-            pins = list(self.active_pins) + list(self.discovered_pins)
-        i = 0
-        for px, py, cls in pins:
-            if any(math.hypot(px - cx, py - cy) < 1.0 for cx, cy in confirmed):
-                continue
-            m = Marker()
-            m.header.stamp = stamp
-            m.header.frame_id = "shared_map"
-            m.ns = "detected_pins"
-            m.id = i
-            i += 1
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.pose.position.x = float(px)
-            m.pose.position.y = float(py)
-            m.pose.position.z = 0.2
-            m.pose.orientation.w = 1.0
-            m.scale.x = m.scale.y = m.scale.z = 0.35
-            cr, cg, cb = CLASS_COLOR[cls]
-            m.color.r, m.color.g, m.color.b, m.color.a = cr, cg, cb, 0.95
-            arr.markers.append(m)
+        confirmed, pins = self._snapshot()
+        for i, (px, py, cls) in enumerate(gv.unconfirmed(pins, confirmed)):
+            arr.markers.append(sphere_marker(
+                "shared_map", stamp, "detected_pins", i, px, py, PIN_MARKER_Z,
+                PIN_MARKER_SCALE, (*CLASS_COLOR[cls], PIN_MARKER_ALPHA),
+            ))
         self.pins_markers_pub.publish(arr)
 
     def _publish_confirmed_markers(self):
@@ -325,41 +250,23 @@ class RoverVisionNode(Node):
         with self._lock:
             confirmed = list(self.confirmed)
         for i, (px, py) in enumerate(confirmed):
-            m = Marker()
-            m.header.stamp = stamp
-            m.header.frame_id = "shared_map"
-            m.ns = "confirmed_pins"
-            m.id = i
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.pose.position.x = float(px)
-            m.pose.position.y = float(py)
-            m.pose.position.z = 0.2
-            m.pose.orientation.w = 1.0
-            m.scale.x = m.scale.y = m.scale.z = 0.4
-            m.color.r, m.color.g, m.color.b, m.color.a = 0.1, 0.9, 0.2, 0.95
-            arr.markers.append(m)
+            arr.markers.append(sphere_marker(
+                "shared_map", stamp, "confirmed_pins", i, px, py, PIN_MARKER_Z,
+                CONFIRMED_MARKER_SCALE, CONFIRMED_RGBA,
+            ))
         self.confirmed_markers_pub.publish(arr)
 
     def _recolor_nearest_marker_green(self, x: float, y: float):
-        best_name = None
-        best_d = 2.0
-        best_pose = None
-        for name, mx, my, _cls in WORLD_MARKERS:
-            d = math.hypot(x - mx, y - my)
-            if d < best_d:
-                best_d = d
-                best_name = name
-                best_pose = (mx, my)
-        if best_name is None:
+        marker = gv.nearest_marker(x, y, WORLD_MARKERS)
+        if marker is None:
             self.get_logger().warn(
-                f"No world marker within 2m of confirm ({x:.2f}, {y:.2f}); skip gz recolor"
+                f"No world marker within {gv.RECOLOR_MATCH_M:.0f}m of confirm "
+                f"({x:.2f}, {y:.2f}); skip gz recolor"
             )
             return
+        name, mx, my, _cls = marker
         threading.Thread(
-            target=self._gz_recolor,
-            args=(best_name, best_pose[0], best_pose[1]),
-            daemon=True,
+            target=self._gz_recolor, args=(name, mx, my), daemon=True
         ).start()
 
     def _gz_recolor(self, name: str, mx: float, my: float):
@@ -379,9 +286,6 @@ class RoverVisionNode(Node):
     </link>
   </model>
 </sdf>"""
-        import tempfile
-        from pathlib import Path
-
         tmp = Path(tempfile.gettempdir()) / f"{name}_green.sdf"
         tmp.write_text(sdf)
         create_req = (

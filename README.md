@@ -151,7 +151,7 @@ sequenceDiagram
 - **Discovering a target doesn't confirm it.**
   - Seeing a color within 2.5 m only *publishes a pin*, from any rover, even one with a different role.
   - Confirming takes the **role rover** within **1.0 m** with the color in view.
-- **Active perception:** when the role rover arrives (within 1.3 m) and the target isn't in its camera view, it turns to face the pin and then spins slowly, for up to 12 s. This catches targets partly hidden under furniture.
+- **Active perception:** when the role rover is within 1.0 m of its pin and the target isn't in its camera view, it turns to face the pin and then spins slowly, for up to 12 s or until it moves more than 1.3 m away. This catches targets partly hidden under furniture.
 - **Feedback in Gazebo:** confirmed markers are swapped for green ones through `gz service` remove and create calls, on a background thread so the vision loop doesn't block.
 
 **Role-aware coordinator: pins before frontiers** ([goal_assigner.py](src/explore_swarm/explore_swarm/goal_assigner.py), [pin_classes.py](src/explore_swarm/explore_swarm/pin_classes.py))
@@ -335,10 +335,11 @@ swarm-search/
 │   ├── explore_swarm/          # Autonomy nodes (Python, ament_python)
 │   │   ├── frontier_detector.py    # /shared_map → clustered /frontiers
 │   │   ├── goal_assigner.py        # Central coordinator: pins ≻ frontiers, 6 patterns
-│   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, blacklist, pin queue
+│   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, pins, ENU/NED + geofence, camera projection, rover scan decisions
 │   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
+│   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files
 │   │   ├── px4_teleop.py           # Pygame keyboard flight teleop (manual testing)
 │   │   └── config/house_garden.yaml  # Scenario: world, spawn poses, roles, targets, drone tour
