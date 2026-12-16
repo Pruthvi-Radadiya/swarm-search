@@ -20,22 +20,25 @@ drone:
   model_name: x500_downward_cam
   px4_sim_model: gz_x500  # PX4 airframe (PX4_SIM_MODEL), attached to model_name
   spawn: {x: 0.5, y: -3.2, z: 0.2}
-  cruise_altitude_m: 3.2  # clears the 2.5 m walls
-  takeoff_clearance_m: 3.0  # climb vertically to this before the tour starts
+  cruise_altitude_m: 4.0  # 1.5 m over the 2.5 m walls (3.2 m clipped a wall)
+  takeoff_clearance_m: 3.8  # climb vertically to this before the tour starts
   # Software geofence: house + ~1 m margin, 5 m ceiling
   geofence: {x_min: -8.5, x_max: 8.5, y_min: -6.0, y_max: 6.5, max_alt_m: 5.0}
-  # Room-by-room tour (x, y)
+  # Room-by-room tour (x, y), west side first: the drone reaches the two
+  # targets visible from the air (open red, orange medical) before the rovers,
+  # which spawn near the centre. The remaining rooms follow in the shortest
+  # order, ending at the entrance next to the landing spot.
   waypoints:
-    - [0.88, -0.58]   # 1. Entrance courtyard
-    - [6.40, -2.81]   # 2. SE dining (cafe / wooden tables)
-    - [5.04, 2.93]    # 3. NE kitchen center (red target hidden under table)
-    - [1.29, 2.90]    # 4. Dustbin room (TB3_3 spawn area)
-    - [-3.20, 1.20]   # 5. Open red target_marker_1 (aerial detect)
-    - [-2.90, 1.00]   # 6. Second pass over open red (re-detect chance)
-    - [-2.52, 2.40]   # 7. West-central near white table
-    - [-4.43, 4.61]   # 8. NW corner dustbin
-    - [-6.16, 3.00]   # 9. Orange medical target_marker_3 room
-    - [-6.32, -1.30]  # 10. SW storage
+    - [-3.20, 1.20]   # 1. Open red target_marker_1 (aerial detect)
+    - [-2.90, 1.00]   # 2. Second pass over open red (re-detect chance)
+    - [-6.16, 3.00]   # 3. Orange medical target_marker_3 room
+    - [-6.32, -1.30]  # 4. SW storage
+    - [-4.43, 4.61]   # 5. NW corner dustbin
+    - [-2.52, 2.40]   # 6. West-central near white table
+    - [1.29, 2.90]    # 7. Dustbin room (TB3_3 spawn area)
+    - [5.04, 2.93]    # 8. NE kitchen center (red target hidden under table)
+    - [6.40, -2.81]   # 9. SE dining (cafe / wooden tables)
+    - [0.88, -0.58]   # 10. Entrance courtyard
 
 # Rover namespace -> spawn pose and pin role (enemy | medical | null = frontiers only)
 rovers:
