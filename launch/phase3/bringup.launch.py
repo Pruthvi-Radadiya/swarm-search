@@ -32,11 +32,16 @@ Arguments:
   software_gl:=false  skip the WSL2 software-OpenGL fix for Gazebo
   px4_dir:=<path>     PX4-Autopilot checkout (default ~/PX4-Autopilot)
   nav2_timeout:=<s>   max wait for Nav2 before starting exploration (default 180)
+  record:=true        record the 4 cameras to ~/Videos/swarm-search/mission_<time>
+                      when the mission starts (stage 5); turn it into a video with
+                      `ros2 run explore_swarm camera_wall <bag>`
+  record_dir:=<dir>   where record:=true writes (default ~/Videos/swarm-search)
 
 Stop with Ctrl+C, then run the pkill cleanup from the README before the next run.
 """
 
 import os
+import time
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -53,6 +58,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from explore_swarm.camera_wall import RECORD_TOPICS
 from explore_swarm.launch_utils import gz_spawn_process
 from explore_swarm.scenario import load_scenario
 
@@ -161,6 +167,21 @@ def _rviz(config):
     ]
 
 
+def _record(record_dir):
+    """Camera bag for the demo video (wall-clock receive stamps, see camera_wall)."""
+    record_dir = os.path.expanduser(record_dir)
+    os.makedirs(record_dir, exist_ok=True)
+    bag = os.path.join(record_dir, time.strftime("mission_%Y%m%d_%H%M%S"))
+    return [
+        LogInfo(msg=f"[bringup] recording cameras to {bag} (Ctrl+C ends it cleanly)"),
+        ExecuteProcess(
+            cmd=["ros2", "bag", "record", "-o", bag] + RECORD_TOPICS,
+            name="camera_bag",
+            output="log",
+        ),
+    ]
+
+
 def _sim_node(package, executable, **kwargs):
     return Node(
         package=package,
@@ -207,6 +228,8 @@ def _bringup(context):
         stage5.append(
             Node(package="explore_swarm", executable="aerial_scout_node", output="screen")
         )
+    if _bool(context, "record"):
+        stage5.extend(_record(LaunchConfiguration("record_dir").perform(context)))
 
     # Stage 4: mapping + navigation, then wait for Nav2
     wait_nav2 = _wait_for_nav2(nav2_timeout)
@@ -273,6 +296,10 @@ def generate_launch_description():
                                   description="PX4-Autopilot checkout with a px4_sitl build"),
             DeclareLaunchArgument("nav2_timeout", default_value="180",
                                   description="Max seconds to wait for Nav2 on all rovers"),
+            DeclareLaunchArgument("record", default_value="false",
+                                  description="Record the 4 cameras to a bag for the video"),
+            DeclareLaunchArgument("record_dir", default_value="~/Videos/swarm-search",
+                                  description="Folder for record:=true bags"),
             OpaqueFunction(function=_bringup),
         ]
     )

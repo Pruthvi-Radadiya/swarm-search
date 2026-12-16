@@ -194,7 +194,7 @@ sequenceDiagram
 | `/TB3_*/scan_filtered` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover SLAM (other rovers removed) |
 | `/TB3_*/scan_nav` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover Nav2 costmaps (other rovers at full footprint) |
 | `/fmu/in/*`, `/fmu/out/*` | `px4_msgs` | `aerial_scout_node` ↔ PX4 |
-| `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed for RViz |
+| `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed (detection boxes; drone tile of the camera wall) |
 | `/drone_tour_markers` | `visualization_msgs/MarkerArray` | `robot_markers` → RViz: the drone's waypoint tour, dashed ahead, solid behind, next waypoint ringed |
 | `/robot_markers` | `visualization_msgs/MarkerArray` | `robot_markers` → RViz: each rover as a box in its role color with a label ("Medic"), the drone at its height with a spot under it |
 | `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | detected pins (red sphere = enemy, yellow cube = medical, each labeled) and confirmed targets (green, ringed, "Cleared") |
@@ -217,7 +217,7 @@ colcon test --packages-select explore_swarm && colcon test-result --verbose   # 
 ros2 launch launch/phase3/bringup.launch.py
 ```
 
-[`bringup.launch.py`](launch/phase3/bringup.launch.py) starts Gazebo, the DDS agent and RViz. It waits for the world, then spawns the drone and the rovers and starts the bridge. PX4 starts once the drone model exists, then SLAM and Nav2 (staggered per rover) and map merging. Exploration and the drone mission start once Nav2 is active on every rover, which a small `wait_for_nav2` node checks through each rover's lifecycle service (polling with `ros2 lifecycle get` missed discovery while the GUI was running). It gives up after `nav2_timeout` (180 s) and starts anyway, logging which rover is not ready. Options: `gui:=false` (headless Gazebo), `rviz:=false`, `drone:=false` (rovers only), `scout:=false` (start the drone mission yourself), `px4_dir:=<path>`. Stop it with `Ctrl+C` and run the clean-up below before the next run.
+[`bringup.launch.py`](launch/phase3/bringup.launch.py) starts Gazebo, the DDS agent and RViz. It waits for the world, then spawns the drone and the rovers and starts the bridge. PX4 starts once the drone model exists, then SLAM and Nav2 (staggered per rover) and map merging. Exploration and the drone mission start once Nav2 is active on every rover, which a small `wait_for_nav2` node checks through each rover's lifecycle service (polling with `ros2 lifecycle get` missed discovery while the GUI was running). It gives up after `nav2_timeout` (180 s) and starts anyway, logging which rover is not ready. Options: `gui:=false` (headless Gazebo), `rviz:=false`, `drone:=false` (rovers only), `scout:=false` (start the drone mission yourself), `px4_dir:=<path>`, `record:=true` (bag the four cameras from mission start into `~/Videos/swarm-search/mission_<time>`; `ros2 run explore_swarm camera_wall <bag>` turns it into a 1920×360 strip of the four cameras (the bottom of a 16:9 video under RViz and Gazebo; `--layout grid` for 2×2), each tile framed in its robot's role color and labeled DRONE / SECURITY ROVER / MEDIC ROVER / MAPPER ROVER). Stop it with `Ctrl+C` and run the clean-up below before the next run.
 
 The same stages can be run by hand in 9 terminals, in this order:
 
@@ -303,7 +303,7 @@ ros2 run explore_swarm aerial_scout_node
 ```bash
 ros2 run rviz2 rviz2 -d rviz/phase3.rviz --ros-args -p use_sim_time:=true
 ```
-`rviz/phase3.rviz` (fixed frame `shared_map`): map, robots with labels, targets (red sphere Enemy, yellow cube Medical, green ring Cleared), the drone tour, frontiers, rover paths and lidar, the drone camera, and a Debug group (TF, frontier poses, grid) that is off by default.
+`rviz/phase3.rviz` (fixed frame `shared_map`): map, robots with labels, targets (red sphere Enemy, yellow cube Medical, green ring Cleared), the drone tour, frontiers, rover paths and lidar, and a Debug group (TF, frontier poses, grid) that is off by default.
 
 **Test modes**
 - *Ground only:* skip T1, T4 and T8, and spawn with `spawn_swarm.launch.py drone:=false`.
@@ -367,6 +367,7 @@ swarm-search/
 │   │   ├── rover_scan_filter.py    # Per-rover scans: other rovers removed (SLAM) / drawn at full size (Nav2)
 │   │   ├── wait_for_nav2.py        # Bringup gate: waits until every rover's Nav2 is active
 │   │   ├── robot_markers.py        # RViz markers: rovers (role color + label), drone (height + floor spot), drone tour
+│   │   ├── camera_wall.py          # Mission bag -> camera strip video for the demo (role-colored frames + labels)
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
 │   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files
