@@ -14,30 +14,12 @@ Test modes:
 import os
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
+from explore_swarm.launch_utils import gz_spawn_process
 from explore_swarm.scenario import load_scenario
-
-
-def _spawn_cmd(world, sdf_path, name, pose, condition):
-    req = (
-        f'sdf_filename: "{sdf_path}", name: "{name}", '
-        f"pose: {{position: {{x: {pose.x}, y: {pose.y}, z: {pose.z}}}}}"
-    )
-    return ExecuteProcess(
-        cmd=[
-            "gz", "service", "-s", f"/world/{world}/create",
-            "--reqtype", "gz.msgs.EntityFactory",
-            "--reptype", "gz.msgs.Boolean",
-            "--timeout", "5000",
-            "--req", req,
-        ],
-        name=f"spawn_{name}",
-        output="screen",
-        condition=condition,
-    )
 
 
 def generate_launch_description():
@@ -52,22 +34,22 @@ def generate_launch_description():
     actions = [
         DeclareLaunchArgument("drone", default_value="true"),
         DeclareLaunchArgument("rovers", default_value="true"),
-        _spawn_cmd(
+        gz_spawn_process(
             sc.world,
             os.path.join(models, sc.drone.model_name, "model.sdf"),
             sc.drone.model_name,
             sc.drone.spawn,
-            spawn_drone,
+            condition=spawn_drone,
         ),
     ]
     for rover in sc.rovers:
         actions.append(
-            _spawn_cmd(
+            gz_spawn_process(
                 sc.world,
                 os.path.join(models, "mini_rover", f"model_{rover.name}.sdf"),
                 rover.name,
                 rover.spawn,
-                spawn_rovers,
+                condition=spawn_rovers,
             )
         )
     return LaunchDescription(actions)

@@ -5,6 +5,7 @@
 # y = north), which is also the shared_map frame.
 #
 # Used by:
+#   launch/phase3/bringup.launch.py          -> world name + drone/airframe for gz sim and PX4
 #   launch/phase3/spawn_swarm.launch.py      -> spawns drone + rovers at these poses
 #   launch/phase3/static_map_tfs.launch.py   -> shared_map -> <rover>/map = rover spawn
 #   aerial_scout_node                        -> ENU <-> PX4 NED, geofence, tour
@@ -17,6 +18,7 @@ world: house_garden
 
 drone:
   model_name: x500_downward_cam
+  px4_sim_model: gz_x500  # PX4 airframe (PX4_SIM_MODEL), attached to model_name
   spawn: {x: 0.5, y: -3.2, z: 0.2}
   cruise_altitude_m: 3.2  # clears the 2.5 m walls
   takeoff_clearance_m: 3.0  # climb vertically to this before the tour starts

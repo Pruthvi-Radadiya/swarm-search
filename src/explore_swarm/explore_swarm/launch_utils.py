@@ -1,4 +1,4 @@
-"""Helpers for launch files: per-robot params from a shared template."""
+"""Helpers for launch files: per-robot params, Gazebo spawn commands."""
 
 import os
 import tempfile
@@ -26,3 +26,30 @@ def render_robot_params(template_path: str, robot_ns: str) -> str:
     with open(out_path, 'w', encoding='utf-8') as f:
         f.write(text.replace(ROBOT_NS_PLACEHOLDER, robot_ns))
     return out_path
+
+
+def gz_spawn_process(world, sdf_path, name, pose, **kwargs):
+    """
+    Return an ExecuteProcess that spawns an SDF model into a running gz sim world.
+
+    pose has x, y, z (scenario.SpawnPose). Extra kwargs (e.g. condition) go to
+    ExecuteProcess. The process exits once the world's create service answers.
+    """
+    from launch.actions import ExecuteProcess
+
+    req = (
+        f'sdf_filename: "{sdf_path}", name: "{name}", '
+        f'pose: {{position: {{x: {pose.x}, y: {pose.y}, z: {pose.z}}}}}'
+    )
+    return ExecuteProcess(
+        cmd=[
+            'gz', 'service', '-s', f'/world/{world}/create',
+            '--reqtype', 'gz.msgs.EntityFactory',
+            '--reptype', 'gz.msgs.Boolean',
+            '--timeout', '5000',
+            '--req', req,
+        ],
+        name=f'spawn_{name}',
+        output='screen',
+        **kwargs,
+    )

@@ -58,6 +58,7 @@ class Drone:
     """The aerial scout: model, spawn, flight envelope and tour."""
 
     model_name: str
+    px4_sim_model: str  # PX4 airframe for SITL (PX4_SIM_MODEL)
     spawn: SpawnPose
     cruise_altitude_m: float
     takeoff_clearance_m: float  # climb this high before flying horizontally
@@ -108,6 +109,7 @@ def parse_scenario(data: dict) -> Scenario:
     d = data["drone"]
     drone = Drone(
         model_name=d["model_name"],
+        px4_sim_model=d["px4_sim_model"],
         spawn=_pose(d["spawn"]),
         cruise_altitude_m=float(d["cruise_altitude_m"]),
         takeoff_clearance_m=float(d["takeoff_clearance_m"]),

@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""
+bringup.launch.py
+
+The whole Phase 3 simulation in one command, replacing the 9 manual terminals:
+
+  ros2 launch launch/phase3/bringup.launch.py
+
+Each stage starts when the previous one is ready, not after a fixed delay:
+
+  1. MicroXRCEAgent, gz sim (house world) and RViz
+  2. world ready (create service up)  -> ros_gz bridge, spawn drone,
+                                         spawn rovers one at a time
+  3. drone spawned                    -> PX4 SITL (attaches to the spawned model)
+  4. last rover spawned               -> SLAM + staggered Nav2 (swarm_navigation),
+                                         shared_map TFs, merge_node, shared_map_relay
+  5. Nav2 active on every rover       -> frontier_detector + goal_assigner +
+                                         rover_vision_node, aerial_scout_node
+     (stops waiting after nav2_timeout seconds; rovers without Nav2 are skipped)
+
+World, drone model and PX4 airframe come from the scenario config
+(src/explore_swarm/config/<scenario>.yaml).
+
+Arguments:
+  gui:=false          run gz sim headless (no Gazebo window)
+  rviz:=false         no RViz
+  drone:=false        rovers only: no agent, drone spawn, PX4 or scout
+  scout:=false        start everything but the drone mission; then run
+                      `ros2 run explore_swarm aerial_scout_node` yourself
+  software_gl:=false  skip the WSL2 software-OpenGL fix for Gazebo
+  px4_dir:=<path>     PX4-Autopilot checkout (default ~/PX4-Autopilot)
+  nav2_timeout:=<s>   max wait for Nav2 before starting exploration (default 180)
+
+Stop with Ctrl+C, then run the pkill cleanup from the README before the next run.
+"""
+
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    ExecuteProcess,
+    IncludeLaunchDescription,
+    LogInfo,
+    OpaqueFunction,
+    RegisterEventHandler,
+)
+from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+from explore_swarm.launch_utils import gz_spawn_process
+from explore_swarm.scenario import load_scenario
+
+# launch/phase3/ -> repo root
+WS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+PHASE3_DIR = os.path.join(WS_DIR, "launch", "phase3")
+MODELS_DIR = os.path.join(WS_DIR, "models")
+XRCE_AGENT_PORT = "8888"
+WORLD_POLL_S = 1.0
+NAV2_POLL_S = 2.0
+
+
+def _bool(context, name):
+    return LaunchConfiguration(name).perform(context).lower() in ("1", "true", "yes")
+
+
+def _include(path):
+    return IncludeLaunchDescription(PythonLaunchDescriptionSource(path))
+
+
+def _shell(name, script):
+    return ExecuteProcess(cmd=["bash", "-c", script], name=name, output="screen")
+
+
+def _after(proc, actions):
+    """Start actions when proc exits cleanly (not when it is killed by Ctrl+C)."""
+
+    def on_exit(event, _context):
+        return list(actions) if event.returncode == 0 else []
+
+    return RegisterEventHandler(OnProcessExit(target_action=proc, on_exit=on_exit))
+
+
+def _gazebo(world_file, gui, software_gl, px4_dir):
+    resource_path = ":".join(
+        [
+            MODELS_DIR,
+            os.path.expanduser("~/.gazebo/models"),
+            os.path.join(px4_dir, "Tools", "simulation", "gz", "models"),
+            os.environ.get("GZ_SIM_RESOURCE_PATH", ""),
+        ]
+    ).rstrip(":")
+    env = {"GZ_SIM_RESOURCE_PATH": resource_path}
+    unset = ""
+    if software_gl:
+        # WSL2: the D3D12 driver crashes Qt; render in software instead
+        env.update({"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"})
+        unset = "unset MESA_D3D12_DEFAULT_ADAPTER_NAME; "
+    flags = "-r" if gui else "-r -s"
+    return ExecuteProcess(
+        cmd=["bash", "-c", f"{unset}exec gz sim {flags} {world_file}"],
+        name="gz_sim",
+        output="screen",
+        additional_env=env,
+    )
+
+
+def _wait_for_world(world):
+    service = f"/world/{world}/create"
+    return _shell(
+        "wait_for_world",
+        f'echo "[bringup] waiting for Gazebo world {world}..."; '
+        f"until gz service -l 2>/dev/null | grep -qx {service}; do sleep {WORLD_POLL_S}; done; "
+        f'echo "[bringup] world {world} is up"',
+    )
+
+
+def _wait_for_nav2(rovers, timeout_s):
+    names = " ".join(rovers)
+    return _shell(
+        "wait_for_nav2",
+        f"deadline=$((SECONDS + {timeout_s})); "
+        f"for ns in {names}; do "
+        f'  echo "[bringup] waiting for $ns Nav2 to become active..."; '
+        f"  until ros2 lifecycle get /$ns/bt_navigator 2>/dev/null | grep -q '^active'; do "
+        f"    if [ $SECONDS -ge $deadline ]; then "
+        f'      echo "[bringup] WARNING: $ns Nav2 not active after {timeout_s} s; '
+        f'starting exploration anyway"; break; '
+        f"    fi; sleep {NAV2_POLL_S}; "
+        f"  done; "
+        f"done; "
+        f'echo "[bringup] Nav2 ready, starting exploration"',
+    )
+
+
+def _px4(px4_dir, sc):
+    return ExecuteProcess(
+        # -d: daemon mode, no interactive pxh shell competing for the terminal
+        cmd=[os.path.join(px4_dir, "build", "px4_sitl_default", "bin", "px4"), "-d"],
+        cwd=px4_dir,
+        name="px4_sitl",
+        output="screen",
+        additional_env={
+            "PX4_GZ_STANDALONE": "1",
+            "PX4_GZ_WORLD": sc.world,
+            "PX4_GZ_MODEL_NAME": sc.drone.model_name,
+            "PX4_SIM_MODEL": sc.drone.px4_sim_model,
+        },
+    )
+
+
+def _sim_node(package, executable, **kwargs):
+    return Node(
+        package=package,
+        executable=executable,
+        output="screen",
+        parameters=[{"use_sim_time": True}],
+        **kwargs,
+    )
+
+
+def _bringup(context):
+    sc = load_scenario()
+    gui = _bool(context, "gui")
+    drone = _bool(context, "drone")
+    px4_dir = os.path.expanduser(LaunchConfiguration("px4_dir").perform(context))
+    nav2_timeout = int(float(LaunchConfiguration("nav2_timeout").perform(context)))
+    world_file = os.path.join(WS_DIR, "worlds", f"{sc.world}.sdf")
+
+    actions = [
+        LogInfo(msg=f"[bringup] scenario world={sc.world}, rovers={sc.rover_names}, "
+                    f"drone={'on' if drone else 'off'}"),
+        _gazebo(world_file, gui, _bool(context, "software_gl"), px4_dir),
+    ]
+    if drone:
+        actions.append(
+            ExecuteProcess(
+                cmd=["MicroXRCEAgent", "udp4", "-p", XRCE_AGENT_PORT],
+                name="micro_xrce_agent",
+                output="log",
+            )
+        )
+    if _bool(context, "rviz"):
+        actions.append(
+            Node(package="rviz2", executable="rviz2", name="rviz2",
+                 parameters=[{"use_sim_time": True}])
+        )
+
+    # Stage 5: exploration + drone mission
+    stage5 = [
+        _include(os.path.join(
+            get_package_share_directory("explore_swarm"), "launch", "explore.launch.py"
+        ))
+    ]
+    if drone and _bool(context, "scout"):
+        # Same as `ros2 run explore_swarm aerial_scout_node` (wall clock, no sim time)
+        stage5.append(
+            Node(package="explore_swarm", executable="aerial_scout_node", output="screen")
+        )
+
+    # Stage 4: mapping + navigation, then wait for Nav2
+    wait_nav2 = _wait_for_nav2(sc.rover_names, nav2_timeout)
+    stage4 = [
+        _include(os.path.join(PHASE3_DIR, "swarm_navigation.launch.py")),
+        _include(os.path.join(PHASE3_DIR, "static_map_tfs.launch.py")),
+        _sim_node("map_merge_swarm", "merge_node"),
+        _sim_node("map_merge_swarm", "shared_map_relay"),
+        wait_nav2,
+    ]
+    actions.append(_after(wait_nav2, stage5))
+
+    # Stage 2/3: spawn rovers one at a time, the drone alongside
+    rover_spawns = [
+        gz_spawn_process(
+            sc.world,
+            os.path.join(MODELS_DIR, "mini_rover", f"model_{r.name}.sdf"),
+            r.name,
+            r.spawn,
+        )
+        for r in sc.rovers
+    ]
+    for prev, nxt in zip(rover_spawns, rover_spawns[1:]):
+        actions.append(_after(prev, [nxt]))
+    actions.append(_after(rover_spawns[-1], stage4))
+
+    stage2 = [
+        _include(os.path.join(PHASE3_DIR, "unified_swarm_bridge.launch.py")),
+        rover_spawns[0],
+    ]
+    if drone:
+        drone_spawn = gz_spawn_process(
+            sc.world,
+            os.path.join(MODELS_DIR, sc.drone.model_name, "model.sdf"),
+            sc.drone.model_name,
+            sc.drone.spawn,
+        )
+        stage2.append(drone_spawn)
+        actions.append(_after(drone_spawn, [_px4(px4_dir, sc)]))
+
+    wait_world = _wait_for_world(sc.world)
+    actions.append(_after(wait_world, stage2))
+    actions.append(wait_world)
+    return actions
+
+
+def generate_launch_description():
+    return LaunchDescription(
+        [
+            DeclareLaunchArgument("gui", default_value="true",
+                                  description="Show the Gazebo window"),
+            DeclareLaunchArgument("rviz", default_value="true",
+                                  description="Start RViz"),
+            DeclareLaunchArgument("drone", default_value="true",
+                                  description="Bring up the drone (agent, PX4, scout)"),
+            DeclareLaunchArgument("scout", default_value="true",
+                                  description="Start the drone mission automatically"),
+            DeclareLaunchArgument("software_gl", default_value="true",
+                                  description="WSL2 software OpenGL for Gazebo"),
+            DeclareLaunchArgument("px4_dir", default_value="~/PX4-Autopilot",
+                                  description="PX4-Autopilot checkout with a px4_sitl build"),
+            DeclareLaunchArgument("nav2_timeout", default_value="180",
+                                  description="Max seconds to wait for Nav2 on all rovers"),
+            OpaqueFunction(function=_bringup),
+        ]
+    )

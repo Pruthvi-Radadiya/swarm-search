@@ -195,7 +195,15 @@ colcon build --packages-select px4_msgs map_merge_swarm explore_swarm
 source install/setup.bash
 ```
 
-Bringup uses 9 terminals in this order:
+**One command** brings up the whole simulation, with each stage started once the previous one is ready:
+
+```bash
+ros2 launch launch/phase3/bringup.launch.py
+```
+
+[`bringup.launch.py`](launch/phase3/bringup.launch.py) starts Gazebo, the DDS agent and RViz. It waits for the world, then spawns the drone and the rovers and starts the bridge. PX4 starts once the drone model exists, then SLAM and Nav2 (staggered per rover) and map merging. Exploration and the drone mission start once Nav2 is active on every rover. Options: `gui:=false` (headless Gazebo), `rviz:=false`, `drone:=false` (rovers only), `scout:=false` (start the drone mission yourself), `px4_dir:=<path>`. Stop it with `Ctrl+C` and run the clean-up below before the next run.
+
+The same stages can be run by hand in 9 terminals, in this order:
 
 | # | Component | Command (summary) |
 |---|---|---|
@@ -210,7 +218,7 @@ Bringup uses 9 terminals in this order:
 | 9 | Visualization | `rviz2` (fixed frame `shared_map`) |
 
 <details>
-<summary><b>Full Phase 3 bringup commands</b> (click to expand)</summary>
+<summary><b>Manual 9-terminal bringup</b> (click to expand)</summary>
 
 **Clean up** leftover processes before a fresh run:
 ```bash
@@ -283,7 +291,7 @@ Fixed frame `shared_map`. Add: Map `/shared_map` · MarkerArray `/frontiers_mark
 - *Ground only:* skip T1, T4 and T8, and spawn with `spawn_swarm.launch.py drone:=false`.
 - *Drone only:* skip T6 and T7, and spawn with `spawn_swarm.launch.py rovers:=false`.
 
-**Fly the drone again** after it lands: stop T8 with `Ctrl+C`, wait a few seconds, then run `aerial_scout_node` again. After a crash, stop T4 and T8, remove the drone with `gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'`, spawn it again with `spawn_swarm.launch.py rovers:=false`, then restart T4 and T8. Keep `PX4_GZ_MODEL_NAME` set when you restart T4, or PX4 spawns a second drone.
+**Fly the drone again** after it lands (with `bringup.launch.py`, start it with `scout:=false` so you can do this): stop T8 with `Ctrl+C`, wait a few seconds, then run `aerial_scout_node` again. After a crash, stop T4 and T8, remove the drone with `gz service -s /world/house_garden/remove --reqtype gz.msgs.Entity --reptype gz.msgs.Boolean --timeout 3000 --req 'name: "x500_downward_cam", type: 2'`, spawn it again with `spawn_swarm.launch.py rovers:=false`, then restart T4 and T8. Keep `PX4_GZ_MODEL_NAME` set when you restart T4, or PX4 spawns a second drone.
 
 </details>
 
@@ -348,7 +356,7 @@ swarm-search/
 ├── launch/
 │   ├── common/             # Per-robot SLAM + Nav2 launches shared by both phases
 │   ├── phase2/             # Gazebo Classic spawn, saved-map localization
-│   └── phase3/             # ros_gz bridge, SLAM + Nav2 for all 3 rovers
+│   └── phase3/             # One-command bringup, ros_gz bridge, SLAM + Nav2 for all 3 rovers
 ├── models/                 # mini_rover (×3 namespaced SDFs), x500_downward_cam, house, burger
 ├── worlds/                 # house_garden.sdf (Phase 3), turtlebot3_house.world (Phase 2)
 ├── nav2_params/            # Shared Nav2 config (<robot_ns> filled in per rover at launch)
