@@ -39,6 +39,8 @@ setup(
             "px4_teleop = explore_swarm.px4_teleop:main",
             "aerial_scout_node = explore_swarm.aerial_scout_node:main",
             "rover_vision_node = explore_swarm.rover_vision_node:main",
+            "rover_scan_filter = explore_swarm.rover_scan_filter:main",
+            "wait_for_nav2 = explore_swarm.wait_for_nav2:main",
         ],
     },
 )

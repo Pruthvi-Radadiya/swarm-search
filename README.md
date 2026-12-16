@@ -37,7 +37,7 @@ A simulated search-and-rescue team of **one autonomous PX4 drone and three groun
 ### The mission
 
 1. **Explore:** three rovers map the house together and keep pushing into unexplored space.
-2. **Scout from above:** the drone takes off outside the house, flies a 10-waypoint tour of the rooms at 3.2 m and hovers over each room to inspect it.
+2. **Scout from above:** the drone takes off outside the house, flies a 10-waypoint tour of the rooms at 4 m (1.5 m above the walls) and hovers over each room to inspect it.
 3. **Detect:** the drone and every rover camera look for two target classes. **Red = enemy** and **orange = medical**.
 4. **Dispatch by role:** each detection becomes a classed pin. The coordinator **preempts** the right rover's current exploration goal and sends it to the pin.
    - `TB3_1` (red chassis) handles **enemy** pins.
@@ -158,7 +158,7 @@ sequenceDiagram
 - Rover spawn poses, roles, target markers and the drone tour are defined once in a scenario config ([house_garden.yaml](src/explore_swarm/config/house_garden.yaml)). The nodes and the spawn and TF launch files all read it, and a unit test checks it against the world SDF.
 - The class is encoded in `Pose.position.z` (1 = enemy, 2 = medical). This needs no custom message type, and one `PoseArray` topic carries every detection.
 - A pin **preempts** the role rover's current Nav2 goal: the goal is cancelled and the pin goal is sent from the result callback. If a pin goal is aborted on the way, the claim is released and the pin is sent again.
-- If the vision confirmation never arrives, a fallback clears the pin once the role rover is within 0.8 m, so the mission can't stall.
+- If the vision confirmation never arrives, a fallback clears the pin once the role rover has waited within 0.8 m for 15 s (longer than the 12 s face/spin), so the mission can't stall but the camera always gets its chance to confirm first.
 - All six Phase 2 exploration patterns stay active for frontier goals ([see below](#phase-2--ground-exploration-swarm-gazebo-classic)).
 
 **A custom low-profile rover for stable navigation** ([models/mini_rover](models/mini_rover))
@@ -169,6 +169,9 @@ sequenceDiagram
 - PX4 SITL runs in *standalone* mode against a Gazebo world that is already running (`PX4_GZ_STANDALONE=1`, `PX4_GZ_MODEL_NAME`). This lets the drone and the rovers share one simulation.
 - **Model resolution:** the nested `<include><uri>x500</uri>` failed silently until PX4's model folder was added to `GZ_SIM_RESOURCE_PATH`.
 - **Shared frame:** `shared_map` is aligned with Gazebo ENU, so RViz clicks, drone waypoints, pins and rover map frames all use the same coordinates.
+- **Rovers in each other's scans:** `rover_scan_filter` publishes two versions of every rover's scan, using the other rovers' poses from TF.
+  - **For SLAM** (`scan_filtered`): returns within 0.25 m of another rover are removed. SLAM used to map rovers as permanent walls, which reached `/shared_map` and the static costmap layer and could box a rover in around its own body.
+  - **For Nav2** (`scan_nav`): each other rover is drawn as a circle of its real 0.12 m footprint. The lidar plane (4.5 cm up) passes over the chassis and wheels and only clips the 6 cm lidar puck, so with the raw scan rovers looked like thin posts to each other and collided.
 - **Rendering on WSL2:** the setup is tuned for software rendering (llvmpipe), with lightweight cameras at 320×240 and 5 Hz.
 
 ### Key ROS 2 interfaces
@@ -223,7 +226,8 @@ The same stages can be run by hand in 9 terminals, in this order:
 **Clean up** leftover processes before a fresh run:
 ```bash
 pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
-pkill -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|static_transform_publisher|rviz2" 2>/dev/null || true
+pkill -9 -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|rover_scan_filter|static_transform_publisher|rviz2" 2>/dev/null || true
+rm -f /dev/shm/fastrtps_* 2>/dev/null || true   # stale DDS shared memory from killed processes
 ```
 
 In terminals 3 and 5–9, first run:
@@ -346,6 +350,7 @@ swarm-search/
 │   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, pins, ENU/NED + geofence, camera projection, rover scan decisions
 │   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
+│   │   ├── rover_scan_filter.py    # Per-rover scans: other rovers removed (SLAM) / drawn at full size (Nav2)
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
 │   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files

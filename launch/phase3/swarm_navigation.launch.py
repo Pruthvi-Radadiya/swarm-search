@@ -3,7 +3,10 @@
 swarm_navigation.launch.py
 
 Master launch file that brings up all 3 rovers' autonomy in ONE command:
-- 3x SLAM Toolbox (TB3_1, TB3_2, TB3_3), started immediately
+- rover_scan_filter: /TB3_X/scan -> /TB3_X/scan_filtered (other rovers removed,
+  so SLAM never maps rovers as walls) and /TB3_X/scan_nav (other rovers drawn at
+  their real footprint, so the Nav2 costmaps keep rovers apart)
+- 3x SLAM Toolbox (TB3_1, TB3_2, TB3_3) on the filtered scans, started immediately
 - 3x Nav2 Stacks (TB3_1, TB3_2, TB3_3), started one at a time afterwards
 
 Starting all 6 stacks at once overloads WSL2 and one rover's Nav2 lifecycle
@@ -14,6 +17,7 @@ import os
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch_ros.actions import Node
 
 from explore_swarm.scenario import load_scenario
 
@@ -32,9 +36,16 @@ def generate_launch_description():
     slam_params = os.path.join(ws_dir, "slam_params", "slam_rover.yaml")
     nav2_params = os.path.join(ws_dir, "nav2_params", "nav2_rover.yaml")
 
-    actions = []
+    actions = [
+        Node(
+            package="explore_swarm",
+            executable="rover_scan_filter",
+            name="rover_scan_filter",
+            output="screen",
+        )
+    ]
 
-    # 1. SLAM for every robot, immediately
+    # 1. SLAM for every robot, immediately, on scans without other rovers
     for robot in ROBOTS:
         actions.append(
             IncludeLaunchDescription(
@@ -43,6 +54,7 @@ def generate_launch_description():
                     "robot_ns": robot,
                     "use_sim_time": "true",
                     "slam_params_file": slam_params,
+                    "scan_topic": f"/{robot}/scan_filtered",
                 }.items(),
             )
         )
@@ -59,6 +71,7 @@ def generate_launch_description():
                             "robot_ns": robot,
                             "use_sim_time": "true",
                             "params_file": nav2_params,
+                            "scan_topic": f"/{robot}/scan_nav",
                         }.items(),
                     )
                 ],

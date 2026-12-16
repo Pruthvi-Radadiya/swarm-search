@@ -62,7 +62,6 @@ MODELS_DIR = os.path.join(WS_DIR, "models")
 RVIZ_CONFIG = os.path.join(WS_DIR, "rviz", "phase3.rviz")
 XRCE_AGENT_PORT = "8888"
 WORLD_POLL_S = 1.0
-NAV2_POLL_S = 2.0
 
 
 def _bool(context, name):
@@ -120,21 +119,16 @@ def _wait_for_world(world):
     )
 
 
-def _wait_for_nav2(rovers, timeout_s):
-    names = " ".join(rovers)
-    return _shell(
-        "wait_for_nav2",
-        f"deadline=$((SECONDS + {timeout_s})); "
-        f"for ns in {names}; do "
-        f'  echo "[bringup] waiting for $ns Nav2 to become active..."; '
-        f"  until ros2 lifecycle get /$ns/bt_navigator 2>/dev/null | grep -q '^active'; do "
-        f"    if [ $SECONDS -ge $deadline ]; then "
-        f'      echo "[bringup] WARNING: $ns Nav2 not active after {timeout_s} s; '
-        f'starting exploration anyway"; break; '
-        f"    fi; sleep {NAV2_POLL_S}; "
-        f"  done; "
-        f"done; "
-        f'echo "[bringup] Nav2 ready, starting exploration"',
+def _wait_for_nav2(timeout_s):
+    # A ROS node polling each bt_navigator's lifecycle state; it exits (always
+    # 0) once all are active or after timeout_s. Shell loops of
+    # `ros2 lifecycle get` were too slow to discover nodes with the GUI running.
+    return Node(
+        package="explore_swarm",
+        executable="wait_for_nav2",
+        name="wait_for_nav2",
+        output="screen",
+        arguments=["--timeout", str(timeout_s)],
     )
 
 
@@ -208,13 +202,13 @@ def _bringup(context):
         ))
     ]
     if drone and _bool(context, "scout"):
-        # Same as `ros2 run explore_swarm aerial_scout_node` (wall clock, no sim time)
+        # Same as `ros2 run explore_swarm aerial_scout_node` (the node forces sim time)
         stage5.append(
             Node(package="explore_swarm", executable="aerial_scout_node", output="screen")
         )
 
     # Stage 4: mapping + navigation, then wait for Nav2
-    wait_nav2 = _wait_for_nav2(sc.rover_names, nav2_timeout)
+    wait_nav2 = _wait_for_nav2(nav2_timeout)
     stage4 = [
         _include(os.path.join(PHASE3_DIR, "swarm_navigation.launch.py")),
         _include(os.path.join(PHASE3_DIR, "static_map_tfs.launch.py")),

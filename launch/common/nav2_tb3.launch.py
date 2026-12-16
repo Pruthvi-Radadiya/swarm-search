@@ -8,7 +8,7 @@ from launch.actions import (
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import PushRosNamespace
+from launch_ros.actions import PushRosNamespace, SetRemap
 
 from launch import LaunchDescription
 
@@ -27,10 +27,15 @@ def _launch_setup(context):
 
     nav2_launch = os.path.join(os.path.dirname(__file__), "navigation_launch.py")
 
+    # Optional: costmaps read another scan topic (Phase 3 uses /<ns>/scan_nav)
+    scan_topic = LaunchConfiguration("scan_topic").perform(context)
+    scan_remap = [SetRemap(src=f"/{robot_ns}/scan", dst=scan_topic)] if scan_topic else []
+
     return [
         GroupAction(
             [
                 PushRosNamespace(robot_ns),
+                *scan_remap,
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(nav2_launch),
                     launch_arguments={
@@ -55,6 +60,11 @@ def generate_launch_description():
                 description="Shared template (<robot_ns> placeholder) or a per-robot file",
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
+            DeclareLaunchArgument(
+                "scan_topic",
+                default_value="",
+                description="Scan topic for the costmaps instead of /<robot_ns>/scan",
+            ),
             OpaqueFunction(function=_launch_setup),
         ]
     )

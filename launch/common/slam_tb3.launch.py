@@ -30,12 +30,17 @@ def _launch_setup(context):
         get_package_share_directory("slam_toolbox"), "launch", "online_async_launch.py"
     )
 
+    # Optional: map from another scan topic (Phase 3 uses /<ns>/scan_filtered)
+    scan_topic = LaunchConfiguration("scan_topic").perform(context)
+    scan_remap = [SetRemap(src=f"/{robot_ns}/scan", dst=scan_topic)] if scan_topic else []
+
     return [
         GroupAction(
             [
                 PushRosNamespace(robot_ns),
                 SetRemap(src="/map", dst="map"),
                 SetRemap(src="/map_metadata", dst="map_metadata"),
+                *scan_remap,
                 IncludeLaunchDescription(
                     PythonLaunchDescriptionSource(slam_toolbox_launch),
                     launch_arguments={
@@ -58,6 +63,11 @@ def generate_launch_description():
                 description="Shared template (<robot_ns> placeholder) or a per-robot file",
             ),
             DeclareLaunchArgument("use_sim_time", default_value="true"),
+            DeclareLaunchArgument(
+                "scan_topic",
+                default_value="",
+                description="Scan topic for SLAM instead of /<robot_ns>/scan (empty = default)",
+            ),
             OpaqueFunction(function=_launch_setup),
         ]
     )
