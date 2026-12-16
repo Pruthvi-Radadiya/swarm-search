@@ -137,6 +137,7 @@ sequenceDiagram
 - A finite-state machine (`INIT → TAKEOFF → CRUISE → INSPECT → RETURN_HOME → LAND`) runs a 10 Hz offboard heartbeat and sends trajectory setpoints over `px4_msgs` and Micro XRCE-DDS.
 - Waypoints are written in Gazebo **ENU** and converted to PX4's local **NED** frame relative to the spawn pose. The same conversion is reversed for detections.
 - A **software geofence** (house bounds plus margin, 5 m ceiling) stops the tour and returns the drone home if it is breached.
+- **Sim time, enforced in the node:** PX4 SITL runs on Gazebo's clock. With wall-clock timestamps the offboard stream drifted until PX4 logged `offboard_control_signal_lost`, dropped to position mode and the drone drifted into a wall. That looked like an altitude problem until the PX4 log showed otherwise. The node now forces `use_sim_time`, so a plain `ros2 run` is safe too.
 
 **Detecting targets from the air: pixel to world coordinates**
 - HSV segmentation is shared with the rovers. Red uses two hue bands to handle hue wrap-around. Orange has a stricter minimum blob area to reject wood and furniture.
@@ -174,6 +175,11 @@ sequenceDiagram
   - **For Nav2** (`scan_nav`): each other rover is drawn as a circle of its real 0.12 m footprint. The lidar plane (4.5 cm up) passes over the chassis and wheels and only clips the 6 cm lidar puck, so with the raw scan rovers looked like thin posts to each other and collided.
 - **Rendering on WSL2:** the setup is tuned for software rendering (llvmpipe), with lightweight cameras at 320×240 and 5 Hz.
 
+**Code structure: testable without a simulator**
+- **One scenario file** holds the world, spawn poses, roles, targets and drone tour. One shared Nav2 and one SLAM template serve all rovers (`<robot_ns>` is filled in at launch), so a tuning change is made once.
+- The decision logic (goal selection, claims, pins, frame conversions, camera projection, confirm/scan decisions, scan masking) lives in [`core/`](src/explore_swarm/explore_swarm/core) with no ROS imports and is covered by unit tests. The nodes keep only ROS I/O, TF, actions and timers.
+- The refactor was checked by replaying recorded inputs through the old and new nodes, which gave identical outputs.
+
 ### Key ROS 2 interfaces
 
 | Topic / action | Type | Producer → consumer |
@@ -183,6 +189,8 @@ sequenceDiagram
 | `/detected_pins` | `geometry_msgs/PoseArray` (z = class) | drone + rover vision → `goal_assigner`, `rover_vision_node` |
 | `/target_confirmed` | `geometry_msgs/PoseStamped` | `rover_vision_node` → `goal_assigner` |
 | `/TB3_*/navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | `goal_assigner` → per-rover Nav2 |
+| `/TB3_*/scan_filtered` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover SLAM (other rovers removed) |
+| `/TB3_*/scan_nav` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover Nav2 costmaps (other rovers at full footprint) |
 | `/fmu/in/*`, `/fmu/out/*` | `px4_msgs` | `aerial_scout_node` ↔ PX4 |
 | `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed for RViz |
 | `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | red/orange cues and green confirmed targets |
@@ -196,6 +204,7 @@ cd ~/swarm-search
 source /opt/ros/humble/setup.bash
 colcon build --packages-select px4_msgs map_merge_swarm explore_swarm
 source install/setup.bash
+colcon test --packages-select explore_swarm && colcon test-result --verbose   # optional: unit tests + linters
 ```
 
 **One command** brings up the whole simulation, with each stage started once the previous one is ready:
@@ -204,7 +213,7 @@ source install/setup.bash
 ros2 launch launch/phase3/bringup.launch.py
 ```
 
-[`bringup.launch.py`](launch/phase3/bringup.launch.py) starts Gazebo, the DDS agent and RViz. It waits for the world, then spawns the drone and the rovers and starts the bridge. PX4 starts once the drone model exists, then SLAM and Nav2 (staggered per rover) and map merging. Exploration and the drone mission start once Nav2 is active on every rover. Options: `gui:=false` (headless Gazebo), `rviz:=false`, `drone:=false` (rovers only), `scout:=false` (start the drone mission yourself), `px4_dir:=<path>`. Stop it with `Ctrl+C` and run the clean-up below before the next run.
+[`bringup.launch.py`](launch/phase3/bringup.launch.py) starts Gazebo, the DDS agent and RViz. It waits for the world, then spawns the drone and the rovers and starts the bridge. PX4 starts once the drone model exists, then SLAM and Nav2 (staggered per rover) and map merging. Exploration and the drone mission start once Nav2 is active on every rover, which a small `wait_for_nav2` node checks through each rover's lifecycle service (polling with `ros2 lifecycle get` missed discovery while the GUI was running). It gives up after `nav2_timeout` (180 s) and starts anyway, logging which rover is not ready. Options: `gui:=false` (headless Gazebo), `rviz:=false`, `drone:=false` (rovers only), `scout:=false` (start the drone mission yourself), `px4_dir:=<path>`. Stop it with `Ctrl+C` and run the clean-up below before the next run.
 
 The same stages can be run by hand in 9 terminals, in this order:
 
@@ -226,7 +235,7 @@ The same stages can be run by hand in 9 terminals, in this order:
 **Clean up** leftover processes before a fresh run:
 ```bash
 pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
-pkill -9 -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|rover_scan_filter|static_transform_publisher|rviz2" 2>/dev/null || true
+pkill -9 -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|rover_scan_filter|wait_for_nav2|static_transform_publisher|rviz2" 2>/dev/null || true
 rm -f /dev/shm/fastrtps_* 2>/dev/null || true   # stale DDS shared memory from killed processes
 ```
 
@@ -347,10 +356,11 @@ swarm-search/
 │   ├── explore_swarm/          # Autonomy nodes (Python, ament_python)
 │   │   ├── frontier_detector.py    # /shared_map → clustered /frontiers
 │   │   ├── goal_assigner.py        # Central coordinator: pins ≻ frontiers, 6 patterns
-│   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, pins, ENU/NED + geofence, camera projection, rover scan decisions
+│   │   ├── core/                   # Pure-Python logic, unit-tested: grid, goal selection, pins, ENU/NED + geofence, camera projection, rover vision decisions, scan masking
 │   │   ├── aerial_scout_node.py    # PX4 offboard FSM + downward-camera detection
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
 │   │   ├── rover_scan_filter.py    # Per-rover scans: other rovers removed (SLAM) / drawn at full size (Nav2)
+│   │   ├── wait_for_nav2.py        # Bringup gate: waits until every rover's Nav2 is active
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
 │   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files
