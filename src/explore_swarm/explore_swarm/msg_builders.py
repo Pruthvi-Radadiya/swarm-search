@@ -13,14 +13,15 @@ def delete_all_marker() -> Marker:
     return m
 
 
-def sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, rgba) -> Marker:
-    """Build a sphere marker at (x, y, z) with diameter scale and color (r, g, b, a)."""
+def sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, rgba,
+                  marker_type=Marker.SPHERE) -> Marker:
+    """Build a sphere (or other shape) marker at (x, y, z), size scale, color (r, g, b, a)."""
     m = Marker()
     m.header.frame_id = frame_id
     m.header.stamp = stamp
     m.ns = ns
     m.id = marker_id
-    m.type = Marker.SPHERE
+    m.type = marker_type
     m.action = Marker.ADD
     m.pose.position.x = float(x)
     m.pose.position.y = float(y)
@@ -29,6 +30,15 @@ def sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, rgba) -> Marke
     m.scale.x = m.scale.y = m.scale.z = float(scale)
     m.color.r, m.color.g, m.color.b, m.color.a = (float(c) for c in rgba)
     return m
+
+
+def pin_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, cls, alpha) -> Marker:
+    """Build a pin marker: enemy = red sphere, medical = yellow cube."""
+    from explore_swarm.pin_classes import CLASS_COLOR, ENEMY, MEDICAL
+
+    rgb = CLASS_COLOR.get(cls, CLASS_COLOR[ENEMY])
+    shape = Marker.CUBE if cls == MEDICAL else Marker.SPHERE
+    return sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, (*rgb, alpha), shape)
 
 
 def pin_pose(x: float, y: float, cls: str) -> Pose:

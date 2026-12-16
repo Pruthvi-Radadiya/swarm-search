@@ -43,10 +43,9 @@ from explore_swarm.core.detection import (
     is_duplicate_pin,
     pixel_to_ground,
 )
-from explore_swarm.msg_builders import pin_pose_array, sphere_marker
+from explore_swarm.msg_builders import pin_marker, pin_pose_array
 from explore_swarm.pin_classes import (
     CLASS_COLOR,
-    ENEMY,
     MEDICAL,
     MIN_BLOB_AREA,
     MIN_MEDICAL_BLOB_AREA,
@@ -217,14 +216,13 @@ class AerialScoutNode(Node):
     # Pin output
     # ------------------------------------------------------------------
     def _publish_pin_markers(self):
-        """RViz: red spheres=enemy, orange=medical."""
+        """RViz: red spheres=enemy, yellow cubes=medical."""
         arr = MarkerArray()
         stamp = self.get_clock().now().to_msg()
         for i, (px, py, cls) in enumerate(self.detected_pins):
-            rgb = CLASS_COLOR.get(cls, CLASS_COLOR[ENEMY])
-            arr.markers.append(sphere_marker(
+            arr.markers.append(pin_marker(
                 "shared_map", stamp, "detected_pins", i, px, py, PIN_MARKER_Z,
-                PIN_MARKER_SCALE, (*rgb, PIN_MARKER_ALPHA),
+                PIN_MARKER_SCALE, cls, PIN_MARKER_ALPHA,
             ))
         self.detected_pins_markers_pub.publish(arr)
 

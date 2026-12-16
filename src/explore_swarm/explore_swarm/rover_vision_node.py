@@ -28,11 +28,11 @@ from explore_swarm.core import ground_vision as gv
 from explore_swarm.core.frames import yaw_from_quat
 from explore_swarm.msg_builders import (
     delete_all_marker,
+    pin_marker,
     pin_pose_array,
     sphere_marker,
 )
 from explore_swarm.pin_classes import (
-    CLASS_COLOR,
     ROVER_ROLE,
     WORLD_MARKERS,
     class_from_z,
@@ -238,9 +238,9 @@ class RoverVisionNode(Node):
         stamp = self.get_clock().now().to_msg()
         confirmed, pins = self._snapshot()
         for i, (px, py, cls) in enumerate(gv.unconfirmed(pins, confirmed)):
-            arr.markers.append(sphere_marker(
+            arr.markers.append(pin_marker(
                 "shared_map", stamp, "detected_pins", i, px, py, PIN_MARKER_Z,
-                PIN_MARKER_SCALE, (*CLASS_COLOR[cls], PIN_MARKER_ALPHA),
+                PIN_MARKER_SCALE, cls, PIN_MARKER_ALPHA,
             ))
         self.pins_markers_pub.publish(arr)
 

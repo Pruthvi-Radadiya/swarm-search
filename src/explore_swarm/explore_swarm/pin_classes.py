@@ -31,10 +31,11 @@ _SCENARIO = load_scenario()
 ROVER_ROLE = {r.name: r.role for r in _SCENARIO.rovers}
 ROLE_ROVER = {r.role: r.name for r in _SCENARIO.rovers if r.role is not None}
 
-# RViz / marker RGB
+# RViz marker / debug-box RGB. Display only: the world pins stay red and orange
+# for the HSV masks below, but red vs orange is hard to tell apart on the map.
 CLASS_COLOR = {
-    ENEMY: (1.0, 0.15, 0.0),
-    MEDICAL: (1.0, 0.55, 0.05),
+    ENEMY: (1.0, 0.1, 0.1),
+    MEDICAL: (1.0, 0.85, 0.0),
 }
 
 # (name, x, y, class) from config/<scenario>.yaml; must match the world SDF

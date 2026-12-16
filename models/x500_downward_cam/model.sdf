@@ -44,5 +44,37 @@
       <parent>base_link</parent>
       <child>camera_downward_link</child>
     </joint>
+
+    <!-- 5. White top disc so the drone stands out on the dark floor (visual
+         only, inside the props). White is outside the red/orange pin HSV
+         ranges, so a rover camera that sees the drone does not report a pin. -->
+    <link name="paint_link">
+      <pose relative_to="base_link">0 0 0.065 0 0 0</pose>
+      <inertial>
+        <mass>0.001</mass>
+        <inertia>
+          <ixx>0.000001</ixx>
+          <iyy>0.000001</iyy>
+          <izz>0.000001</izz>
+        </inertia>
+      </inertial>
+      <visual name="paint_top">
+        <geometry>
+          <cylinder>
+            <radius>0.1</radius>
+            <length>0.02</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.85 0.85 0.85 1</ambient>
+          <diffuse>0.95 0.95 0.95 1</diffuse>
+          <emissive>0.25 0.25 0.25 1</emissive>
+        </material>
+      </visual>
+    </link>
+    <joint name="paint_joint" type="fixed">
+      <parent>base_link</parent>
+      <child>paint_link</child>
+    </joint>
   </model>
 </sdf>

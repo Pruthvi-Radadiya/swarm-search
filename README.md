@@ -40,9 +40,9 @@ A simulated search-and-rescue team of **one autonomous PX4 drone and three groun
 2. **Scout from above:** the drone takes off outside the house, flies a 10-waypoint tour of the rooms at 4 m (1.5 m above the walls) and hovers over each room to inspect it.
 3. **Detect:** the drone and every rover camera look for two target classes. **Red = enemy** and **orange = medical**.
 4. **Dispatch by role:** each detection becomes a classed pin. The coordinator **preempts** the right rover's current exploration goal and sends it to the pin.
-   - `TB3_1` (red chassis) handles **enemy** pins.
-   - `TB3_2` (orange chassis) handles **medical** pins.
-   - `TB3_3` (blue) never takes pins and **keeps mapping**.
+   - `TB3_1`, the **security rover** (red chassis), handles **enemy** (red) pins.
+   - `TB3_2`, the **medic rover** (yellow chassis), handles **medical** pins.
+   - `TB3_3`, the **mapper rover** (blue), never takes pins and **keeps mapping**.
 5. **Confirm on the ground:** a target counts as handled only when the role rover is **within 1.0 m and sees the matching color**. The marker is then recolored **green** in Gazebo, and the rover takes its next pin or returns to exploring.
 
 A target under a table can't be seen from the air. Rovers still **discover it on their own** with their forward cameras, and the same dispatch-and-confirm cycle follows.
@@ -127,9 +127,9 @@ sequenceDiagram
 | Robot | Platform | Sensors | Role |
 |---|---|---|---|
 | `x500_downward_cam` | PX4 x500 quadrotor (SITL), custom model with a downward camera | Downward RGB camera (320×240), PX4 odometry | Aerial scout: tours rooms and finds targets on open floor |
-| `TB3_1` | Custom low-profile mini-rover, red | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Enemy responder + mapping |
-| `TB3_2` | Custom low-profile mini-rover, orange | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Medical responder + mapping |
-| `TB3_3` | Custom low-profile mini-rover, blue | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Mapper only (never takes pins) |
+| `TB3_1` | Custom low-profile mini-rover, red (security rover) | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Enemy responder + mapping |
+| `TB3_2` | Custom low-profile mini-rover, yellow (medic rover) | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Medical responder + mapping |
+| `TB3_3` | Custom low-profile mini-rover, blue (mapper rover) | 5 m 2D GPU LiDAR, forward RGB camera (5 Hz) | Mapper only (never takes pins) |
 
 ### Engineering highlights
 
@@ -173,6 +173,8 @@ sequenceDiagram
 - **Rovers in each other's scans:** `rover_scan_filter` publishes two versions of every rover's scan, using the other rovers' poses from TF.
   - **For SLAM** (`scan_filtered`): returns within 0.25 m of another rover are removed. SLAM used to map rovers as permanent walls, which reached `/shared_map` and the static costmap layer and could box a rover in around its own body.
   - **For Nav2** (`scan_nav`): each other rover is drawn as a circle of its real 0.12 m footprint. The lidar plane (4.5 cm up) passes over the chassis and wheels and only clips the 6 cm lidar puck, so with the raw scan rovers looked like thin posts to each other and collided.
+- **Wedged rover:** a rover that squeezes into a gap narrower than its inflated footprint sees its own position as a collision, so Nav2's spin and backup recoveries refuse to move it. When a pin goal aborts twice in the same spot, the coordinator backs the rover out about 0.15 m directly on `cmd_vel`, after checking the lidar shows room behind it, then sends the pin again. The mailbox that created such a gap in front of a doorway was removed from the world.
+- **Head-on in a corridor:** two rovers meeting in a narrow passage each see the other as an obstacle, then wait, spin and back up in step; in one run this took 3.5 minutes to resolve by chance. The coordinator now gives right of way: when two rovers within 1 m stop making progress, the lower-priority one (security > medic > mapper; a parked rover always moves aside) drives to the nearest spot off the other rover's Nav2 plan, waits until it has passed, then resumes its own goal.
 - **Rendering on WSL2:** the setup is tuned for software rendering (llvmpipe), with lightweight cameras at 320×240 and 5 Hz.
 
 **Code structure: testable without a simulator**
@@ -193,7 +195,8 @@ sequenceDiagram
 | `/TB3_*/scan_nav` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover Nav2 costmaps (other rovers at full footprint) |
 | `/fmu/in/*`, `/fmu/out/*` | `px4_msgs` | `aerial_scout_node` ↔ PX4 |
 | `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed for RViz |
-| `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | red/orange cues and green confirmed targets |
+| `/robot_markers` | `visualization_msgs/MarkerArray` | `robot_markers` → RViz: each rover as a box in its role color with a label ("Medic"), the drone at its height with a spot under it |
+| `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | detected pins (red sphere = enemy, yellow cube = medical) and green confirmed targets |
 
 ### Running Phase 3
 
@@ -235,7 +238,7 @@ The same stages can be run by hand in 9 terminals, in this order:
 **Clean up** leftover processes before a fresh run:
 ```bash
 pkill -9 -f "gz sim|ruby.*gz" 2>/dev/null || true
-pkill -9 -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|rover_scan_filter|wait_for_nav2|static_transform_publisher|rviz2" 2>/dev/null || true
+pkill -9 -f "px4|MicroXRCEAgent|parameter_bridge|slam_toolbox|nav2_|merge_node|shared_map_relay|frontier_detector|goal_assigner|aerial_scout_node|rover_vision_node|rover_scan_filter|wait_for_nav2|robot_markers|static_transform_publisher|rviz2" 2>/dev/null || true
 rm -f /dev/shm/fastrtps_* 2>/dev/null || true   # stale DDS shared memory from killed processes
 ```
 
@@ -286,6 +289,7 @@ ros2 launch launch/phase3/swarm_navigation.launch.py
 ros2 launch launch/phase3/static_map_tfs.launch.py &
 ros2 run map_merge_swarm merge_node --ros-args -p use_sim_time:=true &
 ros2 run map_merge_swarm shared_map_relay --ros-args -p use_sim_time:=true &
+ros2 run explore_swarm robot_markers &   # rovers + drone in RViz
 ros2 launch explore_swarm explore.launch.py   # frontier_detector + goal_assigner + rover_vision_node
 ```
 
@@ -361,6 +365,7 @@ swarm-search/
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
 │   │   ├── rover_scan_filter.py    # Per-rover scans: other rovers removed (SLAM) / drawn at full size (Nav2)
 │   │   ├── wait_for_nav2.py        # Bringup gate: waits until every rover's Nav2 is active
+│   │   ├── robot_markers.py        # RViz markers: rovers (role color + label) and drone (height + floor spot)
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
 │   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files

@@ -13,7 +13,8 @@ Each stage starts when the previous one is ready, not after a fixed delay:
                                          spawn rovers one at a time
   3. drone spawned                    -> PX4 SITL (attaches to the spawned model)
   4. last rover spawned               -> SLAM + staggered Nav2 (swarm_navigation),
-                                         shared_map TFs, merge_node, shared_map_relay
+                                         shared_map TFs, merge_node, shared_map_relay,
+                                         robot_markers (rovers + drone in RViz)
   5. Nav2 active on every rover       -> frontier_detector + goal_assigner +
                                          rover_vision_node, aerial_scout_node
      (stops waiting after nav2_timeout seconds; rovers without Nav2 are skipped)
@@ -214,6 +215,7 @@ def _bringup(context):
         _include(os.path.join(PHASE3_DIR, "static_map_tfs.launch.py")),
         _sim_node("map_merge_swarm", "merge_node"),
         _sim_node("map_merge_swarm", "shared_map_relay"),
+        _sim_node("explore_swarm", "robot_markers"),
         wait_nav2,
     ]
     actions.append(_after(wait_nav2, stage5))

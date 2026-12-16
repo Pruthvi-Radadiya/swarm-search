@@ -16,10 +16,11 @@ from explore_swarm.msg_builders import delete_all_marker, sphere_marker
 
 MIN_CLUSTER_SIZE = 9
 
-# Visible but secondary to SAR pins (red/orange/green)
+# Visible but secondary to SAR pins (red/yellow/green): small, pale grey,
+# readable on the dimmed RViz map (see rviz/phase3.rviz)
 FRONTIER_MARKER_Z = 0.5
-FRONTIER_MARKER_SCALE = 0.16
-FRONTIER_MARKER_RGBA = (0.15, 0.75, 0.85, 0.55)
+FRONTIER_MARKER_SCALE = 0.14
+FRONTIER_MARKER_RGBA = (0.78, 0.78, 0.8, 0.8)
 
 
 class FrontierDetector(Node):

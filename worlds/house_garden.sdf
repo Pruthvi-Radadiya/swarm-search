@@ -47,10 +47,11 @@
               <size>20 20</size>
             </plane>
           </geometry>
+          <!-- Dark floor: the walls render white, so a light floor hid them -->
           <material>
-            <ambient>0.8 0.8 0.8 1</ambient>
-            <diffuse>0.8 0.8 0.8 1</diffuse>
-            <specular>0.8 0.8 0.8 1</specular>
+            <ambient>0.1 0.1 0.11 1</ambient>
+            <diffuse>0.1 0.1 0.11 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
           </material>
         </visual>
       </link>
@@ -4213,32 +4214,6 @@
           </surface>
         </collision>
       </link>
-      <model name='Mailbox'>
-        <link name='link'>
-          <collision name='collision'>
-            <geometry>
-              <mesh>
-                <uri>model://mailbox/meshes/mailbox.dae</uri>
-              </mesh>
-            </geometry>
-          </collision>
-          <visual name='visual'>
-            <geometry>
-              <mesh>
-                <uri>model://mailbox/meshes/mailbox.dae</uri>
-              </mesh>
-            </geometry>
-            <material>
-              <script>
-              <uri>model://mailbox/materials/scripts</uri>
-              <uri>model://mailbox/materials/textures</uri>
-              <name>Mailbox/Diffuse</name>
-            </script>
-            </material>
-          </visual>
-        </link>
-        <pose>0.883462 -0.576236 0 0 0 -3.14159</pose>
-      </model>
       <model name='bookshelf'>
         <static>1</static>
         <link name='link'>

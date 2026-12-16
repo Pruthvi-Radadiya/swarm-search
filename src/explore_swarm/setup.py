@@ -41,6 +41,7 @@ setup(
             "rover_vision_node = explore_swarm.rover_vision_node:main",
             "rover_scan_filter = explore_swarm.rover_scan_filter:main",
             "wait_for_nav2 = explore_swarm.wait_for_nav2:main",
+            "robot_markers = explore_swarm.robot_markers:main",
         ],
     },
 )

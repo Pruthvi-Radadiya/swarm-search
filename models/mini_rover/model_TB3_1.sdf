@@ -31,8 +31,8 @@
         </geometry>
         <material>
           <!-- Stage 7.5 armed / enemy (red) -->
-          <ambient>0.7 0.1 0.05 1</ambient>
-          <diffuse>0.9 0.15 0.05 1</diffuse>
+          <ambient>0.7 0.08 0.06 1</ambient>
+          <diffuse>0.9 0.1 0.08 1</diffuse>
         </material>
       </visual>
 
