@@ -24,6 +24,7 @@ World, drone model and PX4 airframe come from the scenario config
 Arguments:
   gui:=false          run gz sim headless (no Gazebo window)
   rviz:=false         no RViz
+  rviz_config:=<file> RViz config (default rviz/phase3.rviz; blank RViz if missing)
   drone:=false        rovers only: no agent, drone spawn, PX4 or scout
   scout:=false        start everything but the drone mission; then run
                       `ros2 run explore_swarm aerial_scout_node` yourself
@@ -58,6 +59,7 @@ from explore_swarm.scenario import load_scenario
 WS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PHASE3_DIR = os.path.join(WS_DIR, "launch", "phase3")
 MODELS_DIR = os.path.join(WS_DIR, "models")
+RVIZ_CONFIG = os.path.join(WS_DIR, "rviz", "phase3.rviz")
 XRCE_AGENT_PORT = "8888"
 WORLD_POLL_S = 1.0
 NAV2_POLL_S = 2.0
@@ -152,6 +154,18 @@ def _px4(px4_dir, sc):
     )
 
 
+def _rviz(config):
+    """RViz with the saved config, or a blank RViz if the file is missing."""
+    if os.path.isfile(config):
+        return [Node(package="rviz2", executable="rviz2", name="rviz2",
+                     arguments=["-d", config], parameters=[{"use_sim_time": True}])]
+    return [
+        LogInfo(msg=f"[bringup] RViz config {config} not found; starting a blank RViz"),
+        Node(package="rviz2", executable="rviz2", name="rviz2",
+             parameters=[{"use_sim_time": True}]),
+    ]
+
+
 def _sim_node(package, executable, **kwargs):
     return Node(
         package=package,
@@ -184,10 +198,8 @@ def _bringup(context):
             )
         )
     if _bool(context, "rviz"):
-        actions.append(
-            Node(package="rviz2", executable="rviz2", name="rviz2",
-                 parameters=[{"use_sim_time": True}])
-        )
+        rviz_config = LaunchConfiguration("rviz_config").perform(context)
+        actions.extend(_rviz(os.path.expanduser(rviz_config)))
 
     # Stage 5: exploration + drone mission
     stage5 = [
@@ -253,6 +265,8 @@ def generate_launch_description():
                                   description="Show the Gazebo window"),
             DeclareLaunchArgument("rviz", default_value="true",
                                   description="Start RViz"),
+            DeclareLaunchArgument("rviz_config", default_value=RVIZ_CONFIG,
+                                  description="RViz config file (blank RViz if missing)"),
             DeclareLaunchArgument("drone", default_value="true",
                                   description="Bring up the drone (agent, PX4, scout)"),
             DeclareLaunchArgument("scout", default_value="true",
