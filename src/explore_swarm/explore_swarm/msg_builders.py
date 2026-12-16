@@ -41,6 +41,33 @@ def pin_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, cls, alpha) -> Ma
     return sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, (*rgb, alpha), shape)
 
 
+PIN_LABEL = {"enemy": "Enemy", "medical": "Medical"}  # one word: RViz draws spaces wide
+LABEL_HEIGHT_M = 0.24
+LABEL_OFFSET_M = 0.35
+
+
+def text_marker(frame_id, stamp, ns, marker_id, x, y, z, text, rgba) -> Marker:
+    """Camera-facing text label at (x, y, z), LABEL_HEIGHT_M tall."""
+    m = sphere_marker(frame_id, stamp, ns, marker_id, x, y, z, 1.0, rgba,
+                      Marker.TEXT_VIEW_FACING)
+    m.scale.x = m.scale.y = 0.0
+    m.scale.z = LABEL_HEIGHT_M
+    m.text = text
+    return m
+
+
+def pin_markers(frame_id, stamp, ns, marker_id, x, y, z, scale, cls, alpha) -> list:
+    """Pin shape (pin_marker) plus its class label just north of it ("Enemy")."""
+    from explore_swarm.pin_classes import CLASS_COLOR, ENEMY
+
+    rgb = CLASS_COLOR.get(cls, CLASS_COLOR[ENEMY])
+    return [
+        pin_marker(frame_id, stamp, ns, marker_id, x, y, z, scale, cls, alpha),
+        text_marker(frame_id, stamp, f"{ns}_label", marker_id, x, y + LABEL_OFFSET_M,
+                    z + 0.2, PIN_LABEL.get(cls, cls), (*rgb, 1.0)),
+    ]
+
+
 def pin_pose(x: float, y: float, cls: str) -> Pose:
     """Build a pin pose; class encoded in position.z (see pin_classes)."""
     # Imported here: pin_classes loads the scenario, which frontier_detector

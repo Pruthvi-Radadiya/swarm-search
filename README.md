@@ -195,8 +195,9 @@ sequenceDiagram
 | `/TB3_*/scan_nav` | `sensor_msgs/LaserScan` | `rover_scan_filter` → per-rover Nav2 costmaps (other rovers at full footprint) |
 | `/fmu/in/*`, `/fmu/out/*` | `px4_msgs` | `aerial_scout_node` ↔ PX4 |
 | `/drone/camera/detections` | `sensor_msgs/Image` | annotated drone camera feed for RViz |
+| `/drone_tour_markers` | `visualization_msgs/MarkerArray` | `robot_markers` → RViz: the drone's waypoint tour, dashed ahead, solid behind, next waypoint ringed |
 | `/robot_markers` | `visualization_msgs/MarkerArray` | `robot_markers` → RViz: each rover as a box in its role color with a label ("Medic"), the drone at its height with a spot under it |
-| `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | detected pins (red sphere = enemy, yellow cube = medical) and green confirmed targets |
+| `/detected_pins_markers`, `/confirmed_pins_markers` | `visualization_msgs/MarkerArray` | detected pins (red sphere = enemy, yellow cube = medical, each labeled) and confirmed targets (green, ringed, "Cleared") |
 
 ### Running Phase 3
 
@@ -300,9 +301,9 @@ ros2 run explore_swarm aerial_scout_node
 
 **T9 — RViz2**
 ```bash
-ros2 run rviz2 rviz2 --ros-args -p use_sim_time:=true
+ros2 run rviz2 rviz2 -d rviz/phase3.rviz --ros-args -p use_sim_time:=true
 ```
-Fixed frame `shared_map`. Add: Map `/shared_map` · MarkerArray `/frontiers_markers`, `/detected_pins_markers` (red = enemy, orange = medical), `/confirmed_pins_markers` (green) · Image `/drone/camera/detections` · LaserScan `/TB3_*/scan`.
+`rviz/phase3.rviz` (fixed frame `shared_map`): map, robots with labels, targets (red sphere Enemy, yellow cube Medical, green ring Cleared), the drone tour, frontiers, rover paths and lidar, the drone camera, and a Debug group (TF, frontier poses, grid) that is off by default.
 
 **Test modes**
 - *Ground only:* skip T1, T4 and T8, and spawn with `spawn_swarm.launch.py drone:=false`.
@@ -365,7 +366,7 @@ swarm-search/
 │   │   ├── rover_vision_node.py    # Rover cameras: discover / face-spin / confirm / recolor
 │   │   ├── rover_scan_filter.py    # Per-rover scans: other rovers removed (SLAM) / drawn at full size (Nav2)
 │   │   ├── wait_for_nav2.py        # Bringup gate: waits until every rover's Nav2 is active
-│   │   ├── robot_markers.py        # RViz markers: rovers (role color + label) and drone (height + floor spot)
+│   │   ├── robot_markers.py        # RViz markers: rovers (role color + label), drone (height + floor spot), drone tour
 │   │   ├── pin_classes.py          # Pin classes (z encoding), HSV detection helpers
 │   │   ├── msg_builders.py         # Shared RViz marker and pin PoseArray builders
 │   │   ├── scenario.py             # Loads config/<scenario>.yaml for nodes and launch files

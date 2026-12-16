@@ -22,15 +22,17 @@ from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Image
 from tf2_ros import Buffer, TransformListener
-from visualization_msgs.msg import MarkerArray
+from visualization_msgs.msg import Marker, MarkerArray
 
 from explore_swarm.core import ground_vision as gv
 from explore_swarm.core.frames import yaw_from_quat
 from explore_swarm.msg_builders import (
     delete_all_marker,
-    pin_marker,
+    LABEL_OFFSET_M,
+    pin_markers,
     pin_pose_array,
     sphere_marker,
+    text_marker,
 )
 from explore_swarm.pin_classes import (
     ROVER_ROLE,
@@ -51,6 +53,7 @@ PIN_MARKER_SCALE = 0.35
 PIN_MARKER_ALPHA = 0.95
 CONFIRMED_MARKER_SCALE = 0.4
 CONFIRMED_RGBA = (0.1, 0.9, 0.2, 0.95)
+CONFIRMED_RING_M = 0.8
 
 
 class RoverVisionNode(Node):
@@ -238,7 +241,7 @@ class RoverVisionNode(Node):
         stamp = self.get_clock().now().to_msg()
         confirmed, pins = self._snapshot()
         for i, (px, py, cls) in enumerate(gv.unconfirmed(pins, confirmed)):
-            arr.markers.append(pin_marker(
+            arr.markers.extend(pin_markers(
                 "shared_map", stamp, "detected_pins", i, px, py, PIN_MARKER_Z,
                 PIN_MARKER_SCALE, cls, PIN_MARKER_ALPHA,
             ))
@@ -253,6 +256,16 @@ class RoverVisionNode(Node):
             arr.markers.append(sphere_marker(
                 "shared_map", stamp, "confirmed_pins", i, px, py, PIN_MARKER_Z,
                 CONFIRMED_MARKER_SCALE, CONFIRMED_RGBA,
+            ))
+            ring = sphere_marker(  # flat ring under it: "done" at a glance
+                "shared_map", stamp, "confirmed_pins_ring", i, px, py, 0.02,
+                CONFIRMED_RING_M, (*CONFIRMED_RGBA[:3], 0.35), Marker.CYLINDER,
+            )
+            ring.scale.z = 0.01
+            arr.markers.append(ring)
+            arr.markers.append(text_marker(
+                "shared_map", stamp, "confirmed_pins_label", i, px,
+                py + LABEL_OFFSET_M, PIN_MARKER_Z + 0.2, "Cleared", CONFIRMED_RGBA,
             ))
         self.confirmed_markers_pub.publish(arr)
 
