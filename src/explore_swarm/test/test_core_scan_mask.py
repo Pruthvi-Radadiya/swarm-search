@@ -2,7 +2,7 @@
 
 import math
 
-from explore_swarm.core.scan_mask import draw_rovers, mask_rover_hits
+from explore_swarm.core.scan_mask import draw_rovers, mask_rover_hits, rear_clearance
 
 N = 360
 INC = 2 * math.pi / N  # 1 degree, starting at angle 0
@@ -65,3 +65,13 @@ def test_draw_rovers_fills_empty_beams_and_keeps_closer_walls():
     assert out[0] == 0.5  # closer wall wins
     assert abs(out[1] - 0.88) < 0.01  # empty beam now ends at the rover
     assert math.isinf(out[90])
+
+
+def test_rear_clearance_sees_only_the_arc_behind():
+    # Wall 0.2 m ahead (the stuck case) and 1.5 m behind: only the rear counts
+    ranges = _scan(default=math.inf, hits={0: 0.2, 10: 0.2, 180: 1.5, 200: 0.9})
+    assert rear_clearance(ranges, 0.0, INC) == 0.9  # 200 deg is 20 deg off straight back
+    assert math.isinf(rear_clearance(_scan(default=math.inf, hits={0: 0.2}), 0.0, INC))
+    # Same scan expressed from -pi (Gazebo lidars start at -180 deg)
+    shifted = ranges[180:] + ranges[:180]
+    assert rear_clearance(shifted, -math.pi, INC) == 0.9

@@ -72,3 +72,21 @@ def draw_rovers(ranges, angle_min, angle_increment, sensor_pose, rovers,
     changed = (out != np.where(np.isfinite(r), r, np.inf))
     result = np.where(changed, out, r)
     return result, int(changed.sum())
+
+
+def rear_clearance(ranges, angle_min, angle_increment, half_width_rad=0.6):
+    """
+    Closest return behind the robot: beams within half_width_rad of straight back.
+
+    Angles are in the lidar frame, which faces forward like the rover. Returns
+    +inf when nothing is behind (no finite return in that arc).
+    """
+    best = math.inf
+    for i, r in enumerate(ranges):
+        if not math.isfinite(r):
+            continue
+        a = angle_min + i * angle_increment
+        off = math.atan2(math.sin(a - math.pi), math.cos(a - math.pi))
+        if abs(off) <= half_width_rad and r < best:
+            best = r
+    return best

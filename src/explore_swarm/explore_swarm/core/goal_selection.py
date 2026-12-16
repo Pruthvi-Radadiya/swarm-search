@@ -204,3 +204,75 @@ def escape_goal(
             if not is_blocked(gx, gy):
                 return (gx, gy)
     return None
+
+
+# Right of way when two rovers block each other (e.g. head-on in a corridor):
+# lower rank keeps going, the other pulls over. Security before medic before mapper.
+YIELD_RANK = {'enemy': 0, 'medical': 1, None: 2}
+
+
+def pick_yielder(a: tuple, b: tuple) -> str:
+    """
+    Which of two blocking rovers gives way; each is (name, role, parked).
+
+    A parked rover (no goal of its own) moves aside for one that is driving.
+    Otherwise the lower-priority role yields (YIELD_RANK), ties by name.
+    """
+    if a[2] != b[2]:
+        return a[0] if a[2] else b[0]
+    ka = (YIELD_RANK.get(a[1], len(YIELD_RANK)), a[0])
+    kb = (YIELD_RANK.get(b[1], len(YIELD_RANK)), b[0])
+    return a[0] if ka > kb else b[0]
+
+
+def pullover_goal(
+    grid: MapGrid,
+    robot_xy: XY,
+    other_xy: XY,
+    other_path: Iterable[XY] = (),
+    min_move_m: float = 0.6,
+    max_move_m: float = 2.0,
+    min_clear_m: float = 0.25,
+    path_clear_m: float = 0.55,
+) -> Optional[XY]:
+    """
+    Nearest spot where a rover can wait out of another rover's way.
+
+    The spot is in the robot's own free region, reachable in a straight line,
+    at least path_clear_m from the other rover and every point of its path,
+    and farther from the other rover than the robot is now (never toward it).
+    """
+    rc = grid.world_to_cell(*robot_xy)
+    if rc is None:
+        return None
+    my_labels = list(grid.labels_near(rc))
+    if not my_labels:
+        return None
+    keep = np.array([other_xy] + list(other_path), dtype=float)
+    d_other_now = math.dist(robot_xy, other_xy)
+
+    ri, rj = rc
+    res = grid.resolution
+    r = int(max_move_m / res)
+    j0, j1 = max(0, rj - r), min(grid.height, rj + r + 1)
+    i0, i1 = max(0, ri - r), min(grid.width, ri + r + 1)
+    jj, ii = np.mgrid[j0:j1, i0:i1]
+    xs = grid.origin_x + (ii + 0.5) * res
+    ys = grid.origin_y + (jj + 0.5) * res
+    dist = np.hypot(xs - robot_xy[0], ys - robot_xy[1])
+    near_keep = np.full(dist.shape, np.inf)
+    for kx, ky in keep:
+        near_keep = np.minimum(near_keep, np.hypot(xs - kx, ys - ky))
+    mask = (
+        np.isin(grid.free_labels[j0:j1, i0:i1], my_labels)
+        & (grid.clearance[j0:j1, i0:i1] >= min_clear_m)
+        & (dist >= min_move_m)
+        & (dist <= max_move_m)
+        & (near_keep >= path_clear_m)
+        & (np.hypot(xs - other_xy[0], ys - other_xy[1]) > d_other_now)
+    )
+    for cj, ci in sorted(np.argwhere(mask), key=lambda idx: dist[idx[0], idx[1]]):
+        gx, gy = float(xs[cj, ci]), float(ys[cj, ci])
+        if not grid.line_crosses_occupied(robot_xy[0], robot_xy[1], gx, gy):
+            return (gx, gy)
+    return None

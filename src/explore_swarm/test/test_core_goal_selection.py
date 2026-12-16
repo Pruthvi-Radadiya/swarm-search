@@ -2,7 +2,7 @@
 
 import math
 
-from core_maps import open_room, two_rooms
+from core_maps import grid_from_art, open_room, two_rooms
 from explore_swarm.core import goal_selection as gs
 import pytest
 
@@ -100,3 +100,37 @@ def test_escape_goal_respects_blocked_points_and_off_map():
     g = two_rooms()
     assert gs.escape_goal(g, (0.3, 1.0), is_blocked=lambda x, y: True) is None
     assert gs.escape_goal(g, (-5.0, 1.0), is_blocked=lambda x, y: False) is None
+
+
+def _corridor_with_alcove():
+    # 4 m x 0.8 m corridor (y 0.1..0.9) with a 0.6 m wide alcove going up at x 1.0..1.6
+    rows = ['#' * 40]
+    for _ in range(9):
+        rows.append('#' * 10 + '.' * 6 + '#' * 24)
+    for _ in range(8):
+        rows.append('#' + '.' * 38 + '#')
+    rows.append('#' * 40)
+    return grid_from_art('\n'.join(rows))
+
+
+def test_pullover_goal_uses_the_alcove_off_the_other_rovers_path():
+    g = _corridor_with_alcove()
+    me, other = (2.0, 0.5), (3.0, 0.5)
+    path = [(x / 10, 0.5) for x in range(30, 0, -1)]  # other drives west along the corridor
+    goal = gs.pullover_goal(g, me, other, path, min_clear_m=0.2)
+    assert goal is not None
+    assert 1.0 <= goal[0] <= 1.6 and goal[1] >= 1.05  # inside the alcove, off the path
+    assert math.dist(goal, other) > math.dist(me, other)
+
+
+def test_pullover_goal_none_when_no_room_off_the_path():
+    g = _corridor_with_alcove()
+    path = [(x / 10, 0.5) for x in range(30, 0, -1)]
+    # path passes the alcove mouth too and keep-clear covers it all
+    assert gs.pullover_goal(g, (2.0, 0.5), (3.0, 0.5), path, path_clear_m=2.0) is None
+
+
+def test_pick_yielder_parked_then_role_priority():
+    assert gs.pick_yielder(('TB3_1', 'enemy', False), ('TB3_2', 'medical', False)) == 'TB3_2'
+    assert gs.pick_yielder(('TB3_3', None, False), ('TB3_2', 'medical', False)) == 'TB3_3'
+    assert gs.pick_yielder(('TB3_1', 'enemy', True), ('TB3_3', None, False)) == 'TB3_1'

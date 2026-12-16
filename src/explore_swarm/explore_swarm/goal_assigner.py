@@ -19,6 +19,8 @@ from explore_swarm.core.goal_selection import (
     find_goal,
     frontier_cost,
     in_teammate_bubble,
+    pick_yielder,
+    pullover_goal,
 )
 from explore_swarm.core.grid import MapGrid
 from explore_swarm.core.memory import (
@@ -29,15 +31,17 @@ from explore_swarm.core.memory import (
     VisitCounter,
 )
 from explore_swarm.core.pins import ArrivalTimer, PinBook
+from explore_swarm.core.scan_mask import rear_clearance
 from explore_swarm.pin_classes import class_from_z, ROLE_ROVER, ROVER_ROLE
 from explore_swarm.scenario import load_scenario
-from geometry_msgs.msg import PoseArray, PoseStamped
+from geometry_msgs.msg import PoseArray, PoseStamped, Twist
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
 from rclpy.qos import (
     QoSDurabilityPolicy,
     QoSHistoryPolicy,
@@ -45,6 +49,7 @@ from rclpy.qos import (
     QoSReliabilityPolicy,
 )
 from rclpy.time import Time
+from sensor_msgs.msg import LaserScan
 from tf2_geometry_msgs import do_transform_pose
 from tf2_ros import Buffer, TransformListener
 
@@ -55,6 +60,25 @@ IDLE_ESCAPE_S = 10.0  # no valid frontier for this long -> escape nudge
 STUCK_S = 20.0
 STUCK_MOVE_M = 0.3
 MAX_STUCK_COUNT = 3
+
+# Pin goal aborted twice without the rover moving: Nav2 sees its own footprint
+# in collision (e.g. wedged in a gap narrower than the inflated footprint), so
+# its spin/backup recoveries refuse to move. Back it out directly on cmd_vel.
+PIN_STALL_ABORTS = 2
+REVERSE_SPEED = 0.08  # m/s
+REVERSE_S = 2.0  # ~0.16 m
+REVERSE_MIN_REAR_M = 0.3  # lidar return closer than this behind -> don't reverse
+
+# Right of way: two rovers this close with one of them making no progress for
+# DEADLOCK_S block each other (head-on in a corridor). Nav2 alone resolves this
+# only by luck: both wait, spin and back up in step for minutes. One rover
+# (core.goal_selection.pick_yielder) drives to a pull-over spot off the other's
+# Nav2 plan and waits there until the other is YIELD_CLEAR_M away.
+DEADLOCK_DIST_M = 1.0
+DEADLOCK_S = 6.0
+PROGRESS_M = 0.15  # moving less than this counts as no progress
+YIELD_CLEAR_M = 1.5
+YIELD_MAX_HOLD_S = 25.0
 
 REDIRECT_MIN_CURRENT_M = 3.0  # only redirect rovers whose goal is at least this far
 REDIRECT_MAX_NEW_M = 1.5  # ...to a frontier at most this close
@@ -128,6 +152,27 @@ class GoalAssigner(Node):
         self.create_timer(5.0, self._watchdog)
         # Pin dispatch must not depend on non-empty /frontiers
         self.create_timer(1.0, self._dispatch_detected_pins)
+
+        self._pin_aborts = {}  # ns -> (x, y, count) of consecutive pin aborts in one spot
+        self._reversing = {}  # ns -> sim time the reverse nudge ends
+        self._scans = {}  # ns -> latest LaserScan
+        self._cmd_pubs = {}
+        for ns in self.robot_namespaces:
+            self._cmd_pubs[ns] = self.create_publisher(Twist, f'/{ns}/cmd_vel', 10)
+            self.create_subscription(
+                LaserScan, f'/{ns}/scan',
+                lambda msg, n=ns: self._scans.__setitem__(n, msg), qos_profile_sensor_data,
+            )
+        self.create_timer(0.1, self._reverse_tick)
+
+        self._progress = {}  # ns -> (x, y, time_s) of its last move of PROGRESS_M
+        self._plans = {}  # ns -> Nav2 plan points in shared_map
+        self._yield = {}  # ns -> {'phase': cancel|moving|hold, 'other', 'goal', 'until'}
+        for ns in self.robot_namespaces:
+            self.create_subscription(
+                Path, f'/{ns}/plan', lambda msg, n=ns: self._on_plan(n, msg), 10
+            )
+        self.create_timer(1.0, self._right_of_way_tick)
 
         self._redirect_goal = {}  # ns -> (pose_robot, goal) to send after cancel
         self._last_redirect = {}  # ns -> sim time of last redirect (prevents thrashing)
@@ -247,8 +292,9 @@ class GoalAssigner(Node):
             ns = ROLE_ROVER.get(cls)
             if ns is None:
                 continue
-            if ns in self._pins.claims or ns in self._pending_pin_goal:
-                continue  # already en route / cancel in flight for a pin
+            if (ns in self._pins.claims or ns in self._pending_pin_goal
+                    or ns in self._reversing or ns in self._yield):
+                continue  # already en route / cancel in flight / backing out / yielding
             try:
                 rx, ry = self._get_robot_pose(ns)
             except Exception:
@@ -330,6 +376,16 @@ class GoalAssigner(Node):
         status = future.result().status
         now = self._now()
 
+        # Right of way: the yielder's goal was cancelled, or it reached its pull-over spot
+        y = self._yield.get(ns)
+        if y is not None:
+            self._redirect_goal.pop(ns, None)
+            if y['phase'] == 'cancel':
+                self._send_pullover(ns)
+            else:
+                self._hold_yield(ns, now)
+            return
+
         # Highest priority: finish a pin preempt after cancelling a frontier goal
         pin_goal = self._pending_pin_goal.pop(ns, None)
         if pin_goal is not None:
@@ -351,6 +407,12 @@ class GoalAssigner(Node):
                 return
             # Aborted/cancelled en route: release the claim and re-dispatch
             pin = self._pins.claims.pop(ns, None)
+            if self._pin_stalled(ns) and self._start_reverse(ns):
+                self.get_logger().warn(
+                    f'{ns}: pin goal aborted {PIN_STALL_ABORTS}x in the same spot; '
+                    f'backing out before re-dispatching {pin}'
+                )
+                return  # _reverse_tick re-dispatches when done
             self.get_logger().info(f'{ns}: pin nav status={status}; re-dispatching {pin}')
             self._dispatch_detected_pins()
             return
@@ -389,6 +451,48 @@ class GoalAssigner(Node):
     # Stuck watchdog and escape (pattern 4)
     # ------------------------------------------------------------------
 
+    def _pin_stalled(self, ns):
+        """Count this pin abort; True once PIN_STALL_ABORTS happened in one spot."""
+        try:
+            rx, ry = self._get_robot_pose(ns)
+        except Exception:
+            return False
+        last = self._pin_aborts.get(ns)
+        if last is not None and math.hypot(rx - last[0], ry - last[1]) < STUCK_MOVE_M:
+            count = last[2] + 1
+        else:
+            count = 1
+        self._pin_aborts[ns] = (rx, ry, count)
+        return count >= PIN_STALL_ABORTS
+
+    def _start_reverse(self, ns):
+        """Back the rover out on cmd_vel if the lidar shows room behind it."""
+        scan = self._scans.get(ns)
+        if scan is None:
+            return False
+        rear = rear_clearance(scan.ranges, scan.angle_min, scan.angle_increment)
+        if rear < REVERSE_MIN_REAR_M:
+            self.get_logger().warn(f'{ns}: stalled but only {rear:.2f} m behind; not reversing')
+            return False
+        self._pin_aborts.pop(ns, None)
+        self._busy[ns] = True  # no frontier assignment while backing out
+        self._reversing[ns] = self._now() + REVERSE_S
+        return True
+
+    def _reverse_tick(self):
+        now = self._now()
+        for ns, end in list(self._reversing.items()):
+            tw = Twist()
+            if now < end:
+                tw.linear.x = -REVERSE_SPEED
+                self._cmd_pubs[ns].publish(tw)
+                continue
+            self._cmd_pubs[ns].publish(tw)  # stop
+            del self._reversing[ns]
+            self._busy[ns] = False
+            self.get_logger().info(f'{ns}: backed out; re-dispatching its pin')
+            self._dispatch_detected_pins()
+
     def _try_escape(self, ns, rx, ry):
         def is_blocked(gx, gy):
             return self._is_blacklisted(gx, gy) or any(
@@ -408,6 +512,122 @@ class GoalAssigner(Node):
             return
         self.get_logger().info(f'{ns}: escape goal ({goal[0]:.2f},{goal[1]:.2f})')
         self._send_goal(ns, pose_robot, goal)
+
+    def _on_plan(self, ns, msg):
+        """Keep each rover's Nav2 plan in shared_map (every ~5th pose is enough)."""
+        if not msg.poses:
+            self._plans[ns] = []
+            return
+        try:
+            t = self.tf_buffer.lookup_transform('shared_map', msg.header.frame_id, Time())
+        except Exception:
+            return
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        tx, ty = t.transform.translation.x, t.transform.translation.y
+        self._plans[ns] = [
+            (tx + c * p.pose.position.x - s_ * p.pose.position.y,
+             ty + s_ * p.pose.position.x + c * p.pose.position.y)
+            for p in msg.poses[::5]
+        ]
+
+    def _right_of_way_tick(self):
+        """Detect two rovers blocking each other and make one pull over."""
+        now = self._now()
+        poses = {}
+        for ns in self.robot_namespaces:
+            try:
+                poses[ns] = self._get_robot_pose(ns)
+            except Exception:
+                continue
+            last = self._progress.get(ns)
+            if last is None or math.dist(poses[ns], last[:2]) >= PROGRESS_M:
+                self._progress[ns] = (*poses[ns], now)
+
+        for ns, y in list(self._yield.items()):
+            if y['phase'] == 'moving' and not self._busy.get(ns, False):
+                self._hold_yield(ns, now)  # pull-over goal rejected
+            elif y['phase'] == 'hold':
+                other = poses.get(y['other'])
+                passed = other is not None and ns in poses and \
+                    math.dist(other, poses[ns]) >= YIELD_CLEAR_M
+                if passed or now >= y['until']:
+                    del self._yield[ns]
+                    self._busy[ns] = False
+                    self._cooldown_until[ns] = now
+                    self.get_logger().info(
+                        f'{ns}: {y["other"]} has passed; resuming'
+                        if passed else f'{ns}: done waiting for {y["other"]}; resuming'
+                    )
+                    self._dispatch_detected_pins()
+
+        names = [ns for ns in self.robot_namespaces if ns in poses]
+        for i, a in enumerate(names):
+            for b in names[i + 1:]:
+                if a in self._yield or b in self._yield:
+                    continue
+                if a in self._reversing or b in self._reversing:
+                    continue
+                if math.dist(poses[a], poses[b]) > DEADLOCK_DIST_M:
+                    continue
+                stalled = [
+                    ns for ns in (a, b)
+                    if self._busy.get(ns, False)
+                    and now - self._progress[ns][2] >= DEADLOCK_S
+                ]
+                if not stalled:
+                    continue
+                parked = {ns: not self._busy.get(ns, False) for ns in (a, b)}
+                yielder = pick_yielder(
+                    (a, ROVER_ROLE.get(a), parked[a]), (b, ROVER_ROLE.get(b), parked[b])
+                )
+                other = b if yielder == a else a
+                if parked[yielder] and yielder in self._pins.claims:
+                    continue  # holding at its pin for vision confirm: don't move it
+                self._start_yield(yielder, other, poses)
+
+    def _start_yield(self, ns, other, poses):
+        if self._grid is None:
+            return
+        path = self._plans.get(other) or []
+        goal = pullover_goal(self._grid, poses[ns], poses[other], path)
+        if goal is None:
+            self.get_logger().info(
+                f'{ns}: blocking {other} but no pull-over spot', throttle_duration_sec=10.0
+            )
+            return
+        self.get_logger().warn(
+            f'{ns}: blocked head-on with {other}; giving way at '
+            f'({goal[0]:.2f},{goal[1]:.2f})'
+        )
+        self._pins.claims.pop(ns, None)  # its pin goes back in the queue
+        self._pending_pin_goal.pop(ns, None)
+        self._redirect_goal.pop(ns, None)
+        self._yield[ns] = {'phase': 'cancel', 'other': other, 'goal': goal, 'until': 0.0}
+        self._progress.pop(other, None)  # give the other rover a fresh DEADLOCK_S
+        handle = self._goal_handles.get(ns)
+        if handle is not None:
+            handle.cancel_goal_async()  # _on_result sends the pull-over goal
+        else:
+            self._send_pullover(ns)
+
+    def _send_pullover(self, ns):
+        y = self._yield[ns]
+        y['phase'] = 'moving'
+        try:
+            pose_robot = self._transform_pose_to_robot_frame(y['goal'], ns)
+        except Exception as e:
+            self.get_logger().warn(f'{ns}: TF failed for pull-over: {e}')
+            self._hold_yield(ns, self._now())
+            return
+        self._send_goal(ns, pose_robot, y['goal'])
+
+    def _hold_yield(self, ns, now):
+        y = self._yield[ns]
+        y['phase'] = 'hold'
+        y['until'] = now + YIELD_MAX_HOLD_S
+        self._busy[ns] = True  # no new goals while the other rover passes
 
     def _watchdog(self):
         now = self._now()
@@ -462,7 +682,7 @@ class GoalAssigner(Node):
             if not self._busy.get(ns, False):
                 continue
             # Enemy/medical pins beat frontiers: never redirect away from a pin
-            if ns in self._pins.claims or ns in self._pending_pin_goal:
+            if ns in self._pins.claims or ns in self._pending_pin_goal or ns in self._yield:
                 continue
             if ns in self._redirect_goal:
                 continue
