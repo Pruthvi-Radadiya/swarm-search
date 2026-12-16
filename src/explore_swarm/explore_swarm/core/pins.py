@@ -52,3 +52,28 @@ class PinBook:
     def unclaimed(self) -> list[Pin]:
         claimed = set(self.claims.values())
         return [p for p in self.detected if p not in claimed]
+
+
+class ArrivalTimer:
+    """
+    How long each rover has stayed near its claimed pin.
+
+    Used for the confirm fallback: the pin is cleared without a vision confirm
+    only after the role rover has waited near it for a while, so the camera
+    gets time to face/spin and confirm first.
+    """
+
+    def __init__(self, near_m: float):
+        self.near_m = near_m
+        self._since: dict[str, tuple[Pin, float]] = {}  # ns -> (pin, first time near)
+
+    def waited(self, ns: str, pin: Optional[Pin], dist: float, now: float) -> float:
+        """Return seconds ns has been within near_m of pin (0 if not near)."""
+        if pin is None or dist > self.near_m:
+            self._since.pop(ns, None)
+            return 0.0
+        held = self._since.get(ns)
+        if held is None or held[0] != pin:
+            self._since[ns] = (pin, now)
+            return 0.0
+        return now - held[1]

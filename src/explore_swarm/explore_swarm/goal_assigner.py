@@ -28,7 +28,7 @@ from explore_swarm.core.memory import (
     STATUS_SUCCEEDED,
     VisitCounter,
 )
-from explore_swarm.core.pins import PinBook
+from explore_swarm.core.pins import ArrivalTimer, PinBook
 from explore_swarm.pin_classes import class_from_z, ROLE_ROVER, ROVER_ROLE
 from explore_swarm.scenario import load_scenario
 from geometry_msgs.msg import PoseArray, PoseStamped
@@ -60,7 +60,9 @@ REDIRECT_MIN_CURRENT_M = 3.0  # only redirect rovers whose goal is at least this
 REDIRECT_MAX_NEW_M = 1.5  # ...to a frontier at most this close
 REDIRECT_HYSTERESIS_S = 10.0
 
-PIN_ARRIVED_M = 0.8  # fallback: role rover this close to its pin clears it
+PIN_ARRIVED_M = 0.8  # fallback: role rover this close to its pin...
+PIN_CONFIRM_TIMEOUT_S = 15.0  # ...for this long without a vision confirm clears it
+# (longer than rover_vision's 12 s face/spin, so the camera gets to confirm first)
 COOLDOWN_S = 0.1
 
 
@@ -89,6 +91,7 @@ class GoalAssigner(Node):
         self.get_logger().info('goal_assigner listening on /target_confirmed (rover vision)')
 
         self._pins = PinBook()
+        self._pin_arrival = ArrivalTimer(PIN_ARRIVED_M)
         self._pending_pin_goal = {}  # ns -> (pose_robot, goal_xy) to send after cancel
 
         self.tf_buffer = Buffer()
@@ -213,15 +216,22 @@ class GoalAssigner(Node):
         )
 
     def _check_pin_clearance(self, ns, rx, ry):
-        """Fallback: clear the pin if its role rover is within PIN_ARRIVED_M."""
+        """
+        Fallback: clear the pin if vision never confirms it.
+
+        Only once the role rover has stayed within PIN_ARRIVED_M for
+        PIN_CONFIRM_TIMEOUT_S, so rover_vision can face/spin and confirm first.
+        """
         claim = self._pins.claims.get(ns)
-        if claim is None:
-            return
-        px, py, cls = claim
-        if ROVER_ROLE.get(ns) != cls:
-            return
-        if math.hypot(rx - px, ry - py) <= PIN_ARRIVED_M:
-            self._clear_pin_at(px, py, f'{ns} distance fallback ≤{PIN_ARRIVED_M}m')
+        if claim is not None and ROVER_ROLE.get(ns) != claim[2]:
+            claim = None
+        dist = math.hypot(rx - claim[0], ry - claim[1]) if claim else math.inf
+        waited = self._pin_arrival.waited(ns, claim, dist, self._now())
+        if waited >= PIN_CONFIRM_TIMEOUT_S:
+            self._clear_pin_at(
+                claim[0], claim[1],
+                f'{ns} distance fallback (≤{PIN_ARRIVED_M}m for {waited:.0f}s, no vision confirm)',
+            )
 
     def _dispatch_detected_pins(self):
         """Pins preempt frontiers: cancel the current Nav2 goal and go to the role pin."""

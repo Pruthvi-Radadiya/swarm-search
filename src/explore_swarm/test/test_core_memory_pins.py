@@ -1,7 +1,7 @@
 """Unit tests for explore_swarm.core.memory and explore_swarm.core.pins."""
 
 from explore_swarm.core import memory
-from explore_swarm.core.pins import PinBook
+from explore_swarm.core.pins import ArrivalTimer, PinBook
 
 
 def test_blacklist_radius_and_expiry():
@@ -56,3 +56,16 @@ def test_clear_without_queued_pin_uses_default_class():
     book = PinBook()
     assert book.clear_near(2.004, 3.0) == (2.0, 3.0, 'enemy')
     assert (2.0, 3.0) in book.cleared
+
+
+def test_arrival_timer_waits_while_near_same_pin():
+    timer = ArrivalTimer(near_m=0.8)
+    pin = (1.0, 1.0, 'enemy')
+    assert timer.waited('TB3_1', pin, 2.0, now=0.0) == 0.0  # not near yet
+    assert timer.waited('TB3_1', pin, 0.5, now=10.0) == 0.0  # arrives
+    assert timer.waited('TB3_1', pin, 0.6, now=22.0) == 12.0
+    other = (5.0, 5.0, 'enemy')
+    assert timer.waited('TB3_1', other, 0.5, now=23.0) == 0.0  # new pin restarts
+    assert timer.waited('TB3_1', other, 1.0, now=30.0) == 0.0  # left: reset
+    assert timer.waited('TB3_1', other, 0.5, now=31.0) == 0.0
+    assert timer.waited('TB3_1', None, 0.0, now=40.0) == 0.0  # no claim
