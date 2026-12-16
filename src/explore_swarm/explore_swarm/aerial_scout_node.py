@@ -14,7 +14,6 @@ explore_swarm.core.frames / explore_swarm.core.detection.
 """
 
 import math
-import time
 from enum import Enum
 
 import cv2
@@ -22,6 +21,7 @@ import numpy as np
 import rclpy
 
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
 from geometry_msgs.msg import PoseArray
@@ -91,7 +91,13 @@ class ScoutState(Enum):
 
 class AerialScoutNode(Node):
     def __init__(self):
-        super().__init__("aerial_scout_node")
+        # Sim time is required: PX4 SITL runs on Gazebo's clock, and setpoint /
+        # heartbeat timestamps on wall time drift from it when the sim runs
+        # slower than real time, until PX4 declares the offboard signal lost.
+        super().__init__(
+            "aerial_scout_node",
+            parameter_overrides=[Parameter("use_sim_time", Parameter.Type.BOOL, value=True)],
+        )
 
         # ------------------------------------------------------------------
         # QoS Profiles (Best-effort for high rate PX4 sensor data)
@@ -279,7 +285,7 @@ class AerialScoutNode(Node):
             world_x, world_y = frames.ned_to_enu(
                 ground[0], ground[1], self.spawn_gazebo_x, self.spawn_gazebo_y
             )
-            confirmed = self.confirmer.observe(world_x, world_y, cls, time.time())
+            confirmed = self.confirmer.observe(world_x, world_y, cls, self._now_s())
             if confirmed is not None:
                 self._publish_detected_pin(confirmed[0], confirmed[1], cls)
 
@@ -308,6 +314,9 @@ class AerialScoutNode(Node):
     # ------------------------------------------------------------------
     # PX4 outputs
     # ------------------------------------------------------------------
+    def _now_s(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def _now_us(self) -> int:
         return int(self.get_clock().now().nanoseconds / 1000)
 
@@ -441,14 +450,14 @@ class AerialScoutNode(Node):
                 f"🔎 Reached Room Waypoint {self.current_wp_idx + 1}/{len(self.waypoints)} "
                 f"at ({target_x:.2f}, {target_y:.2f}). Inspecting room..."
             )
-            self.inspect_start_time = time.time()
+            self.inspect_start_time = self._now_s()
             self.current_state = ScoutState.INSPECT
 
     def _state_inspect(self):
         """Hover over the waypoint, then go to the next one or home."""
         target_x, target_y = self.waypoints[self.current_wp_idx]
         self.publish_position_setpoint(target_x, target_y, self.cruise_altitude)
-        if time.time() - self.inspect_start_time < INSPECT_HOVER_S:
+        if self._now_s() - self.inspect_start_time < INSPECT_HOVER_S:
             return
         self.current_wp_idx += 1
         if self.current_wp_idx < len(self.waypoints):
