@@ -15,6 +15,13 @@ RViz) and a badge with its type: DRONE, SECURITY ROVER, MEDIC ROVER, MAPPER
 ROVER. The drone tile shows /drone/camera/detections (detection boxes) while
 the scout publishes it (tour only), else the raw /drone/camera/image_raw.
 
+Banners: from /mission_events (who found / cleared which target), the robot's
+tile gets a banner for --banner-s seconds of recording (default 45 s, so it is
+still ~3 s long after a 15x speed-up) and a thicker border: FOUND ENEMY TARGET
+(red), FOUND MEDICAL TARGET (yellow), ENEMY / MEDICAL TARGET CLEARED (green).
+Only the first robot to find a target gets the banner. Events happen in
+parallel, so the strip shows the ones a single Gazebo close-up misses.
+
 Timing: frames are placed by the bag's receive timestamps, which are wall-clock
 time when recorded without --use-sim-time (bringup record:=true). The wall
 then plays at the same speed as an OBS screen recording of the same run, so in
@@ -33,13 +40,14 @@ import cv2
 import numpy as np
 import yaml
 
+from explore_swarm.core.mission_events import MISSION_EVENTS_TOPIC, parse_event
 from explore_swarm.scenario import load_scenario
 
 DRONE_DETECTIONS = "/drone/camera/detections"
 DRONE_RAW = "/drone/camera/image_raw"
 RECORD_TOPICS = [DRONE_DETECTIONS, DRONE_RAW] + [
     f"/{name}/camera/image_raw" for name in load_scenario().rover_names
-]
+] + [MISSION_EVENTS_TOPIC]
 
 # Role colors (RGB), same as robot_markers / Gazebo / rviz/phase3.rviz
 ROLE_RGB = {"enemy": (230, 40, 40), "medical": (255, 215, 0), None: (40, 120, 235)}
@@ -53,6 +61,12 @@ BORDER_PX = 6
 FPS = 30
 DETECTIONS_FRESH_S = 0.6  # prefer the boxed drone image while it keeps coming
 BG_BGR = (32, 28, 28)
+BANNER_S = 45.0  # recording seconds a banner stays up
+BANNER_H = 46
+BANNER_BORDER_PX = 14  # border width while the tile has a banner
+CLASS_RGB = {"enemy": (230, 40, 40), "medical": (255, 215, 0)}
+CLEARED_RGB = (40, 170, 70)
+SAME_TARGET_M = 0.6  # events this close (same class) are the same target
 FONT = cv2.FONT_HERSHEY_DUPLEX
 
 
@@ -78,8 +92,53 @@ def image_to_bgr(msg):
     return None
 
 
-def render_tile(img_bgr, title, rgb, clock=None, w=TILE_W, h=TILE_H):
-    """One camera tile: image (or "waiting" panel), role-color border, type badge."""
+def banner_for(event):
+    """(text, rgb) of the banner for a MissionEvent."""
+    if event.kind == "found":
+        return f"FOUND {event.cls.upper()} TARGET", CLASS_RGB.get(event.cls, (200, 200, 200))
+    return f"{event.cls.upper()} TARGET CLEARED", CLEARED_RGB
+
+
+def event_slot(robot):
+    """Tile key of the robot named in an event."""
+    return "drone" if robot == "drone" else f"/{robot}/camera/image_raw"
+
+
+class EventTrack:
+    """Mission events in recording time -> active banner per tile."""
+
+    def __init__(self, banner_s=BANNER_S):
+        self.banner_ns = int(banner_s * 1e9)
+        self.items = []  # (t_ns, slot, text, rgb)
+        self._seen = []  # (kind, cls, x, y) already shown
+
+    def add(self, event, t_ns):
+        """Add one event; False if that target already had this kind of event."""
+        for kind, cls, x, y in self._seen:
+            if (kind == event.kind and cls == event.cls
+                    and (x - event.x) ** 2 + (y - event.y) ** 2 <= SAME_TARGET_M ** 2):
+                return False
+        self._seen.append((event.kind, event.cls, event.x, event.y))
+        text, rgb = banner_for(event)
+        self.items.append((t_ns, event_slot(event.robot), text, rgb))
+        return True
+
+    def active(self, t_ns):
+        """{slot: (text, rgb)}: the latest banner still up on each tile."""
+        out = {}
+        for t, slot, text, rgb in self.items:
+            if t <= t_ns < t + self.banner_ns:
+                out[slot] = (text, rgb)
+        return out
+
+
+def render_tile(img_bgr, title, rgb, clock=None, w=TILE_W, h=TILE_H, banner=None):
+    """
+    One camera tile: image (or "waiting" panel), role-color border, type badge.
+
+    banner: (text, rgb) for a mission event: a bar across the bottom of the
+    tile and a thicker border.
+    """
     tile = np.full((h, w, 3), BG_BGR, np.uint8)
     inner_w, inner_h = w - 2 * BORDER_PX, h - 2 * BORDER_PX
     if img_bgr is not None:
@@ -92,8 +151,15 @@ def render_tile(img_bgr, title, rgb, clock=None, w=TILE_W, h=TILE_H):
         cv2.putText(tile, msg, ((w - tw) // 2, h // 2), FONT, 0.6, (150, 150, 150), 1,
                     cv2.LINE_AA)
     color = _bgr(rgb)
-    cv2.rectangle(tile, (BORDER_PX // 2, BORDER_PX // 2),
-                  (w - 1 - BORDER_PX // 2, h - 1 - BORDER_PX // 2), color, BORDER_PX)
+    if banner is not None:
+        text, brgb = banner
+        y0 = h - BORDER_PX - BANNER_H
+        cv2.rectangle(tile, (0, y0), (w - 1, h - 1), _bgr(brgb), -1)
+        (tw, th), _ = cv2.getTextSize(text, FONT, 0.8, 2)
+        cv2.putText(tile, text, ((w - tw) // 2, y0 + (BANNER_H + th) // 2), FONT, 0.8,
+                    _text_bgr(brgb), 2, cv2.LINE_AA)
+    bpx = BANNER_BORDER_PX if banner is not None else BORDER_PX
+    cv2.rectangle(tile, (bpx // 2, bpx // 2), (w - 1 - bpx // 2, h - 1 - bpx // 2), color, bpx)
     # Type badge, top-left, filled in the role color
     scale, thick, pad = 0.62, 1, 7
     (tw, th), base = cv2.getTextSize(title, FONT, scale, thick)
@@ -102,8 +168,8 @@ def render_tile(img_bgr, title, rgb, clock=None, w=TILE_W, h=TILE_H):
     cv2.putText(tile, title, (x0 + pad, y0 + pad + th), FONT, scale, _text_bgr(rgb), thick,
                 cv2.LINE_AA)
     if clock is not None:
-        (cw, ch), _ = cv2.getTextSize(clock, FONT, 0.55, 1)
-        cv2.putText(tile, clock, (w - BORDER_PX - cw - 8, h - BORDER_PX - 8), FONT, 0.55,
+        (cw, ch), _ = cv2.getTextSize(clock, FONT, 0.55, 1)  # top-right: banners use the bottom
+        cv2.putText(tile, clock, (w - BORDER_PX - cw - 10, BORDER_PX + ch + 10), FONT, 0.55,
                     (235, 235, 235), 1, cv2.LINE_AA)
     return tile
 
@@ -153,10 +219,11 @@ def _writer(path, size):
     raise SystemExit(f"cannot open a video writer for {path}")
 
 
-def build_wall(bag, out, speed=1.0, clock=False, layout="strip", log=print):
+def build_wall(bag, out, speed=1.0, clock=False, layout="strip", banner_s=BANNER_S, log=print):
     """Read the bag in time order and write the wall video; returns frames written."""
     from rclpy.serialization import deserialize_message
     from sensor_msgs.msg import Image
+    from std_msgs.msg import String
 
     slots = wall_slots(load_scenario())
     keys = [k for k, _, _ in slots]
@@ -167,6 +234,8 @@ def build_wall(bag, out, speed=1.0, clock=False, layout="strip", log=print):
     sim_now = 0.0
     frame = None
     dirty = True
+    events = EventTrack(banner_s)
+    shown = {}  # banners on the current frame
     period_ns = int(1e9 * speed / FPS)  # recording time covered by one output frame
     cols, rows = LAYOUTS[layout]
     writer, fourcc = _writer(out, (cols * TILE_W, rows * TILE_H))
@@ -174,12 +243,16 @@ def build_wall(bag, out, speed=1.0, clock=False, layout="strip", log=print):
     n = 0
 
     def emit_until(t_ns):
-        nonlocal frame, dirty, next_t, n
+        nonlocal frame, dirty, next_t, n, shown
         while next_t is not None and next_t <= t_ns:
+            banners = events.active(next_t)
+            if banners != shown:
+                shown, dirty = banners, True
             if dirty or frame is None:
                 stamp = _mmss(sim_now - sim0) if clock and sim0 is not None else None
                 frame = compose([
-                    render_tile(images[k], title, rgb, stamp if k == "drone" else None)
+                    render_tile(images[k], title, rgb, stamp if k == "drone" else None,
+                                banner=banners.get(k))
                     for k, title, rgb in slots
                 ], layout)
                 dirty = False
@@ -189,11 +262,16 @@ def build_wall(bag, out, speed=1.0, clock=False, layout="strip", log=print):
 
     while reader.has_next():
         topic, data, t = reader.read_next()
-        if topic not in (DRONE_DETECTIONS, DRONE_RAW) and topic not in keys:
+        if topic not in (DRONE_DETECTIONS, DRONE_RAW, MISSION_EVENTS_TOPIC) and topic not in keys:
             continue
         if t0 is None:
             t0 = next_t = t
         emit_until(t)
+        if topic == MISSION_EVENTS_TOPIC:
+            ev = parse_event(deserialize_message(data, String).data)
+            if ev is not None and events.add(ev, t):
+                log(f"  event at +{(t - t0) * 1e-9:6.1f} s: {ev.kind} {ev.cls} by {ev.robot}")
+            continue
         msg = deserialize_message(data, Image)
         img = image_to_bgr(msg)
         if img is None:
@@ -211,6 +289,10 @@ def build_wall(bag, out, speed=1.0, clock=False, layout="strip", log=print):
             images[topic], dirty = img, True
     if next_t is not None:
         emit_until(next_t)  # last frame
+        # keep the last banner up for its full time
+        last_banner = max((t for t, *_ in events.items), default=None)
+        if last_banner is not None:
+            emit_until(last_banner + events.banner_ns)
     writer.release()
     if t0 is None:
         raise SystemExit(f"no camera messages in {bag} (topics: {RECORD_TOPICS})")
@@ -227,12 +309,14 @@ def main(args=None):
                    help="write N times faster than recorded (default 1: edit speed later)")
     p.add_argument("--clock", action="store_true",
                    help="mission clock (sim time since the first frame) in the drone tile")
+    p.add_argument("--banner-s", type=float, default=BANNER_S,
+                   help="recording seconds each found/cleared banner stays up (default 45)")
     p.add_argument("--layout", choices=sorted(LAYOUTS), default="strip",
                    help="strip: 1920x360 row under RViz+Gazebo (default); grid: 2x2 960x720")
     a = p.parse_args(args)
     bag = os.path.abspath(os.path.expanduser(a.bag.rstrip("/")))
     out = a.out or os.path.join(bag, "camera_wall.mp4")
-    build_wall(bag, out, speed=a.speed, clock=a.clock, layout=a.layout)
+    build_wall(bag, out, speed=a.speed, clock=a.clock, layout=a.layout, banner_s=a.banner_s)
 
 
 if __name__ == "__main__":

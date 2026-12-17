@@ -21,11 +21,13 @@ from geometry_msgs.msg import PoseArray, PoseStamped, Twist
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from explore_swarm.core import ground_vision as gv
 from explore_swarm.core.frames import yaw_from_quat
+from explore_swarm.core.mission_events import format_event, MISSION_EVENTS_TOPIC
 from explore_swarm.msg_builders import (
     delete_all_marker,
     LABEL_OFFSET_M,
@@ -76,6 +78,7 @@ class RoverVisionNode(Node):
         self.create_subscription(PoseArray, "/detected_pins", self._on_pins, 10)
         self.detect_pub = self.create_publisher(PoseArray, "/detected_pins", 10)
         self.confirm_pub = self.create_publisher(PoseStamped, "/target_confirmed", 10)
+        self.events_pub = self.create_publisher(String, MISSION_EVENTS_TOPIC, 10)  # video only
         # Single RViz layer for aerial + rover discovers (DELETEALL + full list)
         self.pins_markers_pub = self.create_publisher(
             MarkerArray, "/detected_pins_markers", 10
@@ -206,6 +209,7 @@ class RoverVisionNode(Node):
 
         stamp = self.get_clock().now().to_msg()
         self.detect_pub.publish(pin_pose_array("shared_map", stamp, [(x, y, cls)]))
+        self.events_pub.publish(String(data=format_event("found", cls, ns, x, y)))
         self._publish_all_pin_markers()
         self.get_logger().info(
             f"🔎 [DISCOVER] {ns} saw {cls} near {name} at {dist:.2f}m → "
@@ -226,6 +230,7 @@ class RoverVisionNode(Node):
         msg.pose.position.z = z_from_class(cls)
         msg.pose.orientation.w = 1.0
         self.confirm_pub.publish(msg)
+        self.events_pub.publish(String(data=format_event("cleared", cls, ns, x, y)))
         self.get_logger().info(
             f"✅ [CONFIRM] {ns} ({cls}) action at ({x:.2f}, {y:.2f}) "
             f"dist={dist:.2f}m → green"

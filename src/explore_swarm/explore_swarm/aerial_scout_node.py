@@ -24,6 +24,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from geometry_msgs.msg import PoseArray
 from visualization_msgs.msg import MarkerArray
 
@@ -37,6 +38,7 @@ from px4_msgs.msg import (
 )
 
 from explore_swarm.core import frames
+from explore_swarm.core.mission_events import format_event, MISSION_EVENTS_TOPIC
 from explore_swarm.core.detection import (
     DetectionConfirmer,
     in_frame_interior,
@@ -135,6 +137,7 @@ class AerialScoutNode(Node):
             Image, "/drone/camera/image_raw", self._camera_cb, 10
         )
         self.detected_pins_pub = self.create_publisher(PoseArray, "/detected_pins", 10)
+        self.events_pub = self.create_publisher(String, MISSION_EVENTS_TOPIC, 10)  # video only
         self.detected_pins_markers_pub = self.create_publisher(
             MarkerArray, "/detected_pins_markers", 10
         )
@@ -245,6 +248,7 @@ class AerialScoutNode(Node):
             pin_pose_array("shared_map", stamp, self.detected_pins)
         )
         self._publish_pin_markers()
+        self.events_pub.publish(String(data=format_event("found", cls, "drone", mx, my)))
         self.get_logger().info(
             f"🎯 [CAMERA DETECTED] {cls} → {name} ({mx:.2f}, {my:.2f}) -> /detected_pins"
         )
