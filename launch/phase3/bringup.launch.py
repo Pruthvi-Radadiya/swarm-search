@@ -36,6 +36,7 @@ Arguments:
                       when the mission starts (stage 5); turn it into a video with
                       `ros2 run explore_swarm camera_wall <bag>`
   record_dir:=<dir>   where record:=true writes (default ~/Videos/swarm-search)
+  gz_gui_config:=<f>  Gazebo GUI layout; worlds/gz_gui_video.config = 3D view only (video)
 
 Stop with Ctrl+C, then run the pkill cleanup from the README before the next run.
 """
@@ -92,7 +93,7 @@ def _after(proc, actions):
     return RegisterEventHandler(OnProcessExit(target_action=proc, on_exit=on_exit))
 
 
-def _gazebo(world_file, gui, software_gl, px4_dir):
+def _gazebo(world_file, gui, software_gl, px4_dir, gui_config=""):
     resource_path = ":".join(
         [
             MODELS_DIR,
@@ -108,6 +109,8 @@ def _gazebo(world_file, gui, software_gl, px4_dir):
         env.update({"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"})
         unset = "unset MESA_D3D12_DEFAULT_ADAPTER_NAME; "
     flags = "-r" if gui else "-r -s"
+    if gui and gui_config:
+        flags += f" --gui-config {gui_config}"
     return ExecuteProcess(
         cmd=["bash", "-c", f"{unset}exec gz sim {flags} {world_file}"],
         name="gz_sim",
@@ -192,6 +195,14 @@ def _sim_node(package, executable, **kwargs):
     )
 
 
+def _gui_config(path):
+    """Gazebo GUI config path, relative to the workspace if not absolute ('' = default)."""
+    if not path:
+        return ""
+    path = os.path.expanduser(path)
+    return path if os.path.isabs(path) else os.path.join(WS_DIR, path)
+
+
 def _bringup(context):
     sc = load_scenario()
     gui = _bool(context, "gui")
@@ -203,7 +214,8 @@ def _bringup(context):
     actions = [
         LogInfo(msg=f"[bringup] scenario world={sc.world}, rovers={sc.rover_names}, "
                     f"drone={'on' if drone else 'off'}"),
-        _gazebo(world_file, gui, _bool(context, "software_gl"), px4_dir),
+        _gazebo(world_file, gui, _bool(context, "software_gl"), px4_dir,
+                _gui_config(LaunchConfiguration("gz_gui_config").perform(context))),
     ]
     if drone:
         actions.append(
@@ -292,6 +304,9 @@ def generate_launch_description():
                                   description="Start the drone mission automatically"),
             DeclareLaunchArgument("software_gl", default_value="true",
                                   description="WSL2 software OpenGL for Gazebo"),
+            DeclareLaunchArgument("gz_gui_config", default_value="",
+                                  description="Gazebo GUI config (video: "
+                                              "worlds/gz_gui_video.config, 3D view only)"),
             DeclareLaunchArgument("px4_dir", default_value="~/PX4-Autopilot",
                                   description="PX4-Autopilot checkout with a px4_sitl build"),
             DeclareLaunchArgument("nav2_timeout", default_value="180",
