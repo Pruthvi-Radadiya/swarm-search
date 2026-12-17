@@ -79,6 +79,11 @@ DEADLOCK_S = 6.0
 PROGRESS_M = 0.15  # moving less than this counts as no progress
 YIELD_CLEAR_M = 1.5
 YIELD_MAX_HOLD_S = 25.0
+YIELD_MOVE_S = 30.0  # not at the pull-over spot by then: stop there and hold
+# The pull-over spot keeps off every plan the other rover had in this window, not
+# only its current one: once blocked, Nav2 plans a detour around the yielder, and
+# "off the detour" put the yielder back on the other's normal route.
+PLAN_MEMORY_S = 20.0
 
 REDIRECT_MIN_CURRENT_M = 3.0  # only redirect rovers whose goal is at least this far
 REDIRECT_MAX_NEW_M = 1.5  # ...to a frontier at most this close
@@ -167,6 +172,7 @@ class GoalAssigner(Node):
 
         self._progress = {}  # ns -> (x, y, time_s) of its last move of PROGRESS_M
         self._plans = {}  # ns -> Nav2 plan points in shared_map
+        self._plan_hist = {}  # ns -> [(time_s, plan points)] of the last PLAN_MEMORY_S
         self._yield = {}  # ns -> {'phase': cancel|moving|hold, 'other', 'goal', 'until'}
         for ns in self.robot_namespaces:
             self.create_subscription(
@@ -531,6 +537,20 @@ class GoalAssigner(Node):
              ty + s_ * p.pose.position.x + c * p.pose.position.y)
             for p in msg.poses[::5]
         ]
+        now = self._now()
+        hist = [h for h in self._plan_hist.get(ns, []) if now - h[0] <= PLAN_MEMORY_S]
+        hist.append((now, self._plans[ns]))
+        self._plan_hist[ns] = hist
+
+    def _recent_plan_points(self, ns):
+        """Points of every plan of ns in the last PLAN_MEMORY_S, deduplicated to 0.1 m."""
+        now = self._now()
+        cells = {
+            (round(x, 1), round(y, 1))
+            for t, pts in self._plan_hist.get(ns, []) if now - t <= PLAN_MEMORY_S
+            for x, y in pts
+        }
+        return sorted(cells) or (self._plans.get(ns) or [])
 
     def _right_of_way_tick(self):
         """Detect two rovers blocking each other and make one pull over."""
@@ -548,6 +568,14 @@ class GoalAssigner(Node):
         for ns, y in list(self._yield.items()):
             if y['phase'] == 'moving' and not self._busy.get(ns, False):
                 self._hold_yield(ns, now)  # pull-over goal rejected
+            elif y['phase'] == 'moving' and now >= y['until']:
+                y['until'] = math.inf  # cancel once; _on_result then holds
+                handle = self._goal_handles.get(ns)
+                self.get_logger().warn(f'{ns}: pull-over spot not reached; waiting here')
+                if handle is not None:
+                    handle.cancel_goal_async()
+                else:
+                    self._hold_yield(ns, now)
             elif y['phase'] == 'hold':
                 other = poses.get(y['other'])
                 passed = other is not None and ns in poses and \
@@ -583,20 +611,25 @@ class GoalAssigner(Node):
                     (a, ROVER_ROLE.get(a), parked[a]), (b, ROVER_ROLE.get(b), parked[b])
                 )
                 other = b if yielder == a else a
-                if parked[yielder] and yielder in self._pins.claims:
-                    continue  # holding at its pin for vision confirm: don't move it
-                self._start_yield(yielder, other, poses)
+                # A rover holding at its pin (vision confirm) is never moved. If the
+                # yielder has no pull-over spot, the other one gives way instead.
+                for ns, nxt in ((yielder, other), (other, yielder)):
+                    if parked[ns] and ns in self._pins.claims:
+                        continue
+                    if self._start_yield(ns, nxt, poses):
+                        break
 
     def _start_yield(self, ns, other, poses):
+        """Send ns to a pull-over spot out of other's way; False if there is none."""
         if self._grid is None:
-            return
-        path = self._plans.get(other) or []
+            return False
+        path = self._recent_plan_points(other)
         goal = pullover_goal(self._grid, poses[ns], poses[other], path)
         if goal is None:
             self.get_logger().info(
                 f'{ns}: blocking {other} but no pull-over spot', throttle_duration_sec=10.0
             )
-            return
+            return False
         self.get_logger().warn(
             f'{ns}: blocked head-on with {other}; giving way at '
             f'({goal[0]:.2f},{goal[1]:.2f})'
@@ -611,10 +644,12 @@ class GoalAssigner(Node):
             handle.cancel_goal_async()  # _on_result sends the pull-over goal
         else:
             self._send_pullover(ns)
+        return True
 
     def _send_pullover(self, ns):
         y = self._yield[ns]
         y['phase'] = 'moving'
+        y['until'] = self._now() + YIELD_MOVE_S
         try:
             pose_robot = self._transform_pose_to_robot_frame(y['goal'], ns)
         except Exception as e:

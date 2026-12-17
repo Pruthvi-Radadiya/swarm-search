@@ -130,6 +130,36 @@ def test_pullover_goal_none_when_no_room_off_the_path():
     assert gs.pullover_goal(g, (2.0, 0.5), (3.0, 0.5), path, path_clear_m=2.0) is None
 
 
+def _room_corridor_room():
+    # Left room x 0.1..1.9, corridor x 1.9..5.0 (y 0.1..0.9), right room x 5.0..6.9
+    rows = ['#' * 70]
+    for _ in range(20):
+        rows.append('#' + '.' * 18 + '#' * 31 + '.' * 19 + '#')
+    for _ in range(8):
+        rows.append('#' + '.' * 68 + '#')
+    rows.append('#' * 70)
+    return grid_from_art('\n'.join(rows))
+
+
+def test_pullover_goal_backs_down_the_corridor_never_past_the_other_rover():
+    # Seen in a run: the other rover at the corridor mouth, open room behind it.
+    # The old straight-line search sent the yielder into that room, past the
+    # other rover's nose, and they blocked each other again.
+    g = _room_corridor_room()
+    me, other = (2.5, 0.5), (1.6, 0.5)
+    path = [(x / 10, 0.5) for x in range(16, 66)]  # other drives east through it
+    goal = gs.pullover_goal(g, me, other, path, max_move_m=4.0)
+    assert goal is not None
+    assert goal[0] >= 5.0 and goal[1] >= 1.05  # right room, beside the corridor exit
+    assert math.dist(goal, other) > math.dist(me, other)
+
+
+def test_pullover_goal_none_when_only_way_out_is_past_the_other_rover():
+    g = _room_corridor_room()
+    path = [(x / 10, 0.5) for x in range(16, 66)]
+    assert gs.pullover_goal(g, (2.5, 0.5), (1.6, 0.5), path, max_move_m=1.5) is None
+
+
 def test_pick_yielder_parked_then_role_priority():
     assert gs.pick_yielder(('TB3_1', 'enemy', False), ('TB3_2', 'medical', False)) == 'TB3_2'
     assert gs.pick_yielder(('TB3_3', None, False), ('TB3_2', 'medical', False)) == 'TB3_3'

@@ -6,6 +6,7 @@ clearance-aware goal backoff (1), spatial claims (2), escape goals (4) and
 soft-cost frontier ranking with teammate dispersion (5).
 """
 
+import heapq
 import math
 from typing import Callable, Iterable, Optional
 
@@ -231,20 +232,68 @@ def pullover_goal(
     other_xy: XY,
     other_path: Iterable[XY] = (),
     min_move_m: float = 0.6,
-    max_move_m: float = 2.0,
+    max_move_m: float = 3.5,
     min_clear_m: float = 0.25,
     path_clear_m: float = 0.55,
+    pass_clear_m: float = 0.15,
+    other_block_m: float = 0.45,
 ) -> Optional[XY]:
     """
-    Nearest spot where a rover can wait out of another rover's way.
+    Nearest spot (by driving distance) where a rover can wait out of another's way.
 
-    The spot is in the robot's own free region, reachable in a straight line,
-    at least path_clear_m from the other rover and every point of its path,
-    and farther from the other rover than the robot is now (never toward it).
+    Searches outward from the robot over free cells with pass_clear_m wall
+    clearance, never within other_block_m of the other rover: the way there
+    never squeezes past its nose (a straight-line search did, and the two met
+    again). In a corridor this backs the robot down it and into the room at its
+    end. The spot is at least min_move_m and at most max_move_m of driving away,
+    has min_clear_m wall clearance, is path_clear_m from the other rover and every
+    point of its path, and is farther from the other rover than the robot is now.
     """
     rc = grid.world_to_cell(*robot_xy)
     if rc is None:
         return None
+    res = grid.resolution
+    keep = np.array([other_xy] + list(other_path), dtype=float)
+    d_other_now = math.dist(robot_xy, other_xy)
+
+    ri, rj = rc
+    r = int(max_move_m / res) + 1
+    j0, j1 = max(0, rj - r), min(grid.height, rj + r + 1)
+    i0, i1 = max(0, ri - r), min(grid.width, ri + r + 1)
+    jj, ii = np.mgrid[j0:j1, i0:i1]
+    xs = grid.origin_x + (ii + 0.5) * res
+    ys = grid.origin_y + (jj + 0.5) * res
+    near_keep = np.full(xs.shape, np.inf)
+    for kx, ky in keep:
+        near_keep = np.minimum(near_keep, np.hypot(xs - kx, ys - ky))
+    d_other = np.hypot(xs - other_xy[0], ys - other_xy[1])
+    clear = grid.clearance[j0:j1, i0:i1]
+    passable = (
+        (grid.grid[j0:j1, i0:i1] == 0) & (clear >= pass_clear_m) & (d_other >= other_block_m)
+    )
+    target = (clear >= min_clear_m) & (near_keep >= path_clear_m) & (d_other > d_other_now)
+
+    # Dijkstra over the window, 8-connected
+    h, w = passable.shape
+    start = (rj - j0, ri - i0)
+    dist = {start: 0.0}
+    heap = [(0.0, start)]
+    steps = [(dj, di, res * math.hypot(dj, di))
+             for dj in (-1, 0, 1) for di in (-1, 0, 1) if dj or di]
+    while heap:
+        d, (cj, ci) = heapq.heappop(heap)
+        if d > dist.get((cj, ci), np.inf):
+            continue
+        if d >= min_move_m and target[cj, ci]:
+            return (float(xs[cj, ci]), float(ys[cj, ci]))
+        for dj, di, cost in steps:
+            nj, ni = cj + dj, ci + di
+            nd = d + cost
+            if (0 <= nj < h and 0 <= ni < w and passable[nj, ni] and nd <= max_move_m
+                    and nd < dist.get((nj, ni), np.inf)):
+                dist[(nj, ni)] = nd
+                heapq.heappush(heap, (nd, (nj, ni)))
+    return None
     my_labels = list(grid.labels_near(rc))
     if not my_labels:
         return None
