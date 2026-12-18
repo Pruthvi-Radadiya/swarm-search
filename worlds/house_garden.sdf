@@ -5153,8 +5153,112 @@
         </link>
         <pose>-7.18363 1.24799 0 0 0 -1.5708</pose>
       </model>
-      <!-- Two cafe tables removed: their 4 cm base plates sit below the rover lidar
-           plane (4.5 cm), so rovers drove onto them, got stuck and tilted the map. -->
+      <model name='cafe_table'>
+        <static>1</static>
+        <link name='link'>
+          <collision name='surface'>
+            <pose>0 0 0.755 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.913 0.913 0.04</size>
+              </box>
+            </geometry>
+          </collision>
+          <collision name='column'>
+            <pose>0 0 0.37 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.042 0.042 0.74</size>
+              </box>
+            </geometry>
+          </collision>
+          <!-- Base raised to a 12 cm block: the stock 4 cm plate sits below the
+               rover lidar plane (4.5 cm), so rovers drove onto it and tilted.
+               It needs a visual: gpu_lidar sees visuals only. -->
+          <collision name='base'>
+            <pose>0 0 0.06 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.56 0.56 0.12</size>
+              </box>
+            </geometry>
+          </collision>
+          <visual name='visual'>
+            <geometry>
+              <mesh>
+                <uri>model://cafe_table/meshes/cafe_table.dae</uri>
+              </mesh>
+            </geometry>
+          </visual>
+          <visual name='base_block'>
+            <pose>0 0 0.06 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.56 0.56 0.12</size>
+              </box>
+            </geometry>
+            <material>
+              <ambient>0.45 0.5 0.55 1</ambient>
+              <diffuse>0.55 0.6 0.66 1</diffuse>
+              <specular>0.3 0.3 0.3 1</specular>
+            </material>
+          </visual>
+        </link>
+        <pose>6.35919 -3.19202 0 0 -0 0</pose>
+      </model>
+      <model name='cafe_table_0'>
+        <static>1</static>
+        <link name='link'>
+          <collision name='surface'>
+            <pose>0 0 0.755 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.913 0.913 0.04</size>
+              </box>
+            </geometry>
+          </collision>
+          <collision name='column'>
+            <pose>0 0 0.37 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.042 0.042 0.74</size>
+              </box>
+            </geometry>
+          </collision>
+          <!-- Base raised to a 12 cm block: the stock 4 cm plate sits below the
+               rover lidar plane (4.5 cm), so rovers drove onto it and tilted.
+               It needs a visual: gpu_lidar sees visuals only. -->
+          <collision name='base'>
+            <pose>0 0 0.06 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.56 0.56 0.12</size>
+              </box>
+            </geometry>
+          </collision>
+          <visual name='visual'>
+            <geometry>
+              <mesh>
+                <uri>model://cafe_table/meshes/cafe_table.dae</uri>
+              </mesh>
+            </geometry>
+          </visual>
+          <visual name='base_block'>
+            <pose>0 0 0.06 0 -0 0</pose>
+            <geometry>
+              <box>
+                <size>0.56 0.56 0.12</size>
+              </box>
+            </geometry>
+            <material>
+              <ambient>0.45 0.5 0.55 1</ambient>
+              <diffuse>0.55 0.6 0.66 1</diffuse>
+              <specular>0.3 0.3 0.3 1</specular>
+            </material>
+          </visual>
+        </link>
+        <pose>6.35903 -2.27759 0 0 -0 0</pose>
+      </model>
       <model name='first_2015_trash_can'>
         <link name='link'>
           <inertial>

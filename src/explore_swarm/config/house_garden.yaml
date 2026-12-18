@@ -40,7 +40,7 @@ drone:
     - [-4.43, 4.61]   # 6. NW corner dustbin
     - [1.29, 2.90]    # 7. Dustbin room (TB3_3 spawn area)
     - [5.04, 2.93]    # 8. NE kitchen center (red target hidden under table)
-    - [6.40, -2.81]   # 9. SE dining (wooden tables)
+    - [6.40, -2.81]   # 9. SE dining (cafe / wooden tables)
     - [0.88, -0.58]   # 10. Entrance courtyard
 
 # Rover namespace -> spawn pose and pin role (enemy | medical | null = frontiers only)
