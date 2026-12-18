@@ -24,5 +24,12 @@ def generate_launch_description():
                 output="screen",
                 parameters=[{"use_sim_time": use_sim_time}],
             ),
+            Node(
+                package="explore_swarm",
+                executable="rover_vision_node",
+                name="rover_vision_node",
+                output="screen",
+                parameters=[{"use_sim_time": use_sim_time}],
+            ),
         ]
     )

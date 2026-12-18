@@ -10,9 +10,17 @@ from rclpy.qos import (
     QoSReliabilityPolicy,
 )
 from std_msgs.msg import Header
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
+
+from explore_swarm.msg_builders import delete_all_marker, sphere_marker
 
 MIN_CLUSTER_SIZE = 9
+
+# Visible but secondary to SAR pins (red/yellow/green): small, pale grey,
+# readable on the dimmed RViz map (see rviz/phase3.rviz)
+FRONTIER_MARKER_Z = 0.5
+FRONTIER_MARKER_SCALE = 0.14
+FRONTIER_MARKER_RGBA = (0.78, 0.78, 0.8, 0.8)
 
 
 class FrontierDetector(Node):
@@ -91,7 +99,7 @@ class FrontierDetector(Node):
         return cells
 
     def _cluster_cells(self, cells):
-        """BFS: group 4 connected frontier cells"""
+        """Group 4-connected frontier cells into clusters (BFS)."""
         cells_set = set(cells)
         visited = set()
         clusters = []
@@ -152,31 +160,13 @@ class FrontierDetector(Node):
     def _publish_markers(self, centroids, frame_id):
         ma = MarkerArray()
         # Delete old markers so RViz does not keep stale ones
-        delete = Marker()
-        delete.action = Marker.DELETEALL
-        ma.markers.append(delete)
-
+        ma.markers.append(delete_all_marker())
         stamp = self.get_clock().now().to_msg()
         for idx, (x, y) in enumerate(centroids):
-            m = Marker()
-            m.header.frame_id = frame_id
-            m.header.stamp = stamp
-            m.ns = "frontiers"
-            m.id = idx
-            m.type = Marker.SPHERE
-            m.action = Marker.ADD
-            m.pose.position.x = x
-            m.pose.position.y = y
-            m.pose.position.z = 0.5
-            m.pose.orientation.w = 1.0
-            m.scale.x = 0.25
-            m.scale.y = 0.25
-            m.scale.z = 0.25
-            m.color.a = 0.75
-            m.color.r = 1.0
-            m.color.g = 0.2
-            m.color.b = 0.0
-            ma.markers.append(m)
+            ma.markers.append(sphere_marker(
+                frame_id, stamp, "frontiers", idx, x, y, FRONTIER_MARKER_Z,
+                FRONTIER_MARKER_SCALE, FRONTIER_MARKER_RGBA,
+            ))
         self.markers_pub.publish(ma)
 
 
@@ -188,7 +178,8 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     node.destroy_node()
-    rclpy.shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()
 
 
 if __name__ == "__main__":

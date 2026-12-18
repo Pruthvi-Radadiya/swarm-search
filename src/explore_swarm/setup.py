@@ -16,8 +16,12 @@ setup(
             os.path.join("share", package_name, "launch"),
             glob(os.path.join("launch", "*launch.py")),
         ),
+        (
+            os.path.join("share", package_name, "config"),
+            glob(os.path.join("config", "*.yaml")),
+        ),
     ],
-    install_requires=["setuptools"],
+    install_requires=["setuptools", "PyYAML"],
     zip_safe=True,
     maintainer="pruth",
     maintainer_email="pruthviradadiya@gmail.com",
@@ -32,6 +36,13 @@ setup(
         "console_scripts": [
             "frontier_detector = explore_swarm.frontier_detector:main",
             "goal_assigner = explore_swarm.goal_assigner:main",
+            "px4_teleop = explore_swarm.px4_teleop:main",
+            "aerial_scout_node = explore_swarm.aerial_scout_node:main",
+            "rover_vision_node = explore_swarm.rover_vision_node:main",
+            "rover_scan_filter = explore_swarm.rover_scan_filter:main",
+            "wait_for_nav2 = explore_swarm.wait_for_nav2:main",
+            "robot_markers = explore_swarm.robot_markers:main",
+            "camera_wall = explore_swarm.camera_wall:main",
         ],
     },
 )

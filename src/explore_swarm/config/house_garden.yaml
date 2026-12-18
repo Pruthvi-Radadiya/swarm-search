@@ -1,0 +1,55 @@
+# Phase 3 scenario: worlds/house_garden.sdf
+#
+# Single source of truth for everything that must agree between Gazebo, the
+# launch files and the nodes. All coordinates are Gazebo ENU (x = east,
+# y = north), which is also the shared_map frame.
+#
+# Used by:
+#   launch/phase3/bringup.launch.py          -> world name + drone/airframe for gz sim and PX4
+#   launch/phase3/spawn_swarm.launch.py      -> spawns drone + rovers at these poses
+#   launch/phase3/static_map_tfs.launch.py   -> shared_map -> <rover>/map = rover spawn
+#   aerial_scout_node                        -> ENU <-> PX4 NED, geofence, tour
+#   pin_classes / rover_vision_node / goal_assigner -> rovers, roles, target markers
+#
+# Target marker poses must also match the <model name='target_marker_*'> poses
+# in worlds/house_garden.sdf (checked by test/test_scenario.py).
+
+world: house_garden
+
+drone:
+  model_name: x500_downward_cam
+  px4_sim_model: gz_x500  # PX4 airframe (PX4_SIM_MODEL), attached to model_name
+  spawn: {x: 0.5, y: -3.2, z: 0.2}
+  cruise_altitude_m: 4.0  # 1.5 m over the 2.5 m walls (3.2 m clipped a wall)
+  takeoff_clearance_m: 3.8  # climb vertically to this before the tour starts
+  # Software geofence: house + ~1 m margin, 5 m ceiling
+  geofence: {x_min: -8.5, x_max: 8.5, y_min: -6.0, y_max: 6.5, max_alt_m: 5.0}
+  # Room-by-room tour (x, y), west side first: the drone reaches the two
+  # targets visible from the air (open red, orange medical) before the rovers,
+  # which spawn near the centre. Two rooms sit between the red and the medical
+  # target so the two finds are ~1 min apart in the demo video (each gets its own
+  # moment); no leg before waypoint 5 passes within 2.9 m of the medical target
+  # (the downward camera sees ~2.4 m to the side at 4 m). The remaining rooms
+  # follow in the shortest order, ending at the entrance next to the landing spot.
+  waypoints:
+    - [-3.20, 1.20]   # 1. Open red target_marker_1 (aerial detect)
+    - [-2.90, 1.00]   # 2. Second pass over open red (re-detect chance)
+    - [-2.52, 2.40]   # 3. West-central near white table
+    - [-6.32, -1.30]  # 4. SW storage
+    - [-6.16, 3.00]   # 5. Orange medical target_marker_3 room
+    - [-4.43, 4.61]   # 6. NW corner dustbin
+    - [1.29, 2.90]    # 7. Dustbin room (TB3_3 spawn area)
+    - [5.04, 2.93]    # 8. NE kitchen center (red target hidden under table)
+    - [6.40, -2.81]   # 9. SE dining (cafe / wooden tables)
+    - [0.88, -0.58]   # 10. Entrance courtyard
+
+# Rover namespace -> spawn pose and pin role (enemy | medical | null = frontiers only)
+rovers:
+  TB3_1: {spawn: {x: 0.5, y: -1.5, z: 0.05}, role: enemy}
+  TB3_2: {spawn: {x: -0.3, y: 0.4, z: 0.05}, role: medical}
+  TB3_3: {spawn: {x: 1.5, y: 1.6, z: 0.05}, role: null}
+
+targets:
+  - {name: target_marker_1, x: -3.20, y: 1.20, class: enemy}    # open floor, drone-visible
+  - {name: target_marker_2, x: 4.88, y: 2.93, class: enemy}     # under NE kitchen table, rover-only
+  - {name: target_marker_3, x: -6.00, y: 3.00, class: medical}  # NW bedroom, drone-visible
