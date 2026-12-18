@@ -5153,80 +5153,8 @@
         </link>
         <pose>-7.18363 1.24799 0 0 0 -1.5708</pose>
       </model>
-      <model name='cafe_table'>
-        <static>1</static>
-        <link name='link'>
-          <collision name='surface'>
-            <pose>0 0 0.755 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.913 0.913 0.04</size>
-              </box>
-            </geometry>
-          </collision>
-          <collision name='column'>
-            <pose>0 0 0.37 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.042 0.042 0.74</size>
-              </box>
-            </geometry>
-          </collision>
-          <collision name='base'>
-            <pose>0 0 0.02 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.56 0.56 0.04</size>
-              </box>
-            </geometry>
-          </collision>
-          <visual name='visual'>
-            <geometry>
-              <mesh>
-                <uri>model://cafe_table/meshes/cafe_table.dae</uri>
-              </mesh>
-            </geometry>
-          </visual>
-        </link>
-        <pose>6.35919 -3.19202 0 0 -0 0</pose>
-      </model>
-      <model name='cafe_table_0'>
-        <static>1</static>
-        <link name='link'>
-          <collision name='surface'>
-            <pose>0 0 0.755 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.913 0.913 0.04</size>
-              </box>
-            </geometry>
-          </collision>
-          <collision name='column'>
-            <pose>0 0 0.37 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.042 0.042 0.74</size>
-              </box>
-            </geometry>
-          </collision>
-          <collision name='base'>
-            <pose>0 0 0.02 0 -0 0</pose>
-            <geometry>
-              <box>
-                <size>0.56 0.56 0.04</size>
-              </box>
-            </geometry>
-          </collision>
-          <visual name='visual'>
-            <geometry>
-              <mesh>
-                <uri>model://cafe_table/meshes/cafe_table.dae</uri>
-              </mesh>
-            </geometry>
-          </visual>
-        </link>
-        <pose>6.35903 -2.27759 0 0 -0 0</pose>
-      </model>
+      <!-- Two cafe tables removed: their 4 cm base plates sit below the rover lidar
+           plane (4.5 cm), so rovers drove onto them, got stuck and tilted the map. -->
       <model name='first_2015_trash_can'>
         <link name='link'>
           <inertial>
@@ -5506,7 +5434,7 @@
 
     <model name='target_marker_2'>
       <static>true</static>
-      <!-- Enemy, under NE kitchen table_marble (north of dining / cafe tables) -->
+      <!-- Enemy, under NE kitchen table_marble (north of the dining room) -->
       <pose>4.88 2.93 0.05 0 0 0</pose>
       <link name='link'>
         <visual name='visual'>
