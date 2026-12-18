@@ -1,4 +1,4 @@
-# Swarm Search — Heterogeneous Air-Ground Search & Rescue Swarm (ROS 2 Humble)
+# Swarm Search: Heterogeneous Air-Ground Search & Rescue Swarm (ROS 2 Humble)
 
 [![LinkedIn Demo Video](https://img.shields.io/badge/LinkedIn-Watch_3--Robot_Demo_Video-0A66C2?style=for-the-badge&logo=linkedin)](https://lnkd.in/p/exMaFqmE)
 [![ROS 2 Humble](https://img.shields.io/badge/ROS_2-Humble-22314E?style=for-the-badge&logo=ros)](https://docs.ros.org/en/humble/)
@@ -8,6 +8,10 @@
 [![OpenCV](https://img.shields.io/badge/OpenCV-HSV_Vision-5C3EE8?style=for-the-badge&logo=opencv)](https://opencv.org/)
 
 A simulated search-and-rescue team of **one autonomous PX4 drone and three ground rovers** that work together to map an unknown house, find colored targets and confirm each one with the right rover.
+
+<p align="center">
+  <img src="media/phase3/team_lineup.jpg" width="900" alt="The team: a PX4 scout drone hovering above three rovers, Security (red), Medic (yellow) and Mapper (blue)">
+</p>
 
 - **The drone** flies a room-by-room tour under PX4 offboard control. Its downward camera spots targets on open floor, and the node projects each detection from pixels to world coordinates.
 - **The rovers** each run their own SLAM and Nav2 stack. They share a merged team map and split up the remaining unexplored space (frontiers) between them.
@@ -19,16 +23,13 @@ A simulated search-and-rescue team of **one autonomous PX4 drone and three groun
 | **Simulator** | Gazebo Sim (Garden), `house_garden.sdf` | Gazebo Classic 11, `turtlebot3_house` |
 | **Perception** | Downward drone camera + forward rover cameras (OpenCV HSV) | 2D LiDAR only |
 | **Mission** | Explore + detect + role-based dispatch + ground confirmation | Cooperative multi-room mapping |
-| **Demo** | *Recording in progress* | [▶ LinkedIn video](https://lnkd.in/p/exMaFqmE) |
-
-<!--
-  PHASE 3 HERO MEDIA — uncomment once captured (suggested: a 10–15 s GIF of drone + rovers in Gazebo next to RViz).
-  Save as media/phase3/hero.gif
+| **Demo** | *Video coming soon* | [▶ LinkedIn video](https://lnkd.in/p/exMaFqmE) |
 
 <p align="center">
-  <img src="media/phase3/hero.gif" width="900" alt="Drone and three rovers exploring the house; targets turn green after rover confirmation">
+  <img src="media/phase3/mission_overview.jpg" width="900" alt="Demo frame: RViz shared map (left), Gazebo (right) and the four robot cameras (bottom)">
+  <br>
+  <em>A frame from the demo run. Left: the team's shared map in RViz, with the first enemy already cleared (green) and the second one pinned. Right: Gazebo, where the mapper rover has found the enemy under the table. Bottom: the four robot cameras, with the event each robot just reported.</em>
 </p>
--->
 
 ---
 
@@ -46,6 +47,17 @@ A simulated search-and-rescue team of **one autonomous PX4 drone and three groun
 5. **Confirm on the ground:** a target counts as handled only when the role rover is **within 1.0 m and sees the matching color**. The marker is then recolored **green** in Gazebo, and the rover takes its next pin or returns to exploring.
 
 A target under a table can't be seen from the air. Rovers still **discover it on their own** with their forward cameras, and the same dispatch-and-confirm cycle follows.
+
+**The recorded demo run** (times from mission start, wall clock on WSL2 software rendering):
+
+| Time | Event |
+|---|---|
+| 0:38 | The drone spots the first **enemy** and pins it |
+| 1:05 | The security rover confirms it: **cleared** |
+| 1:20 | The mapper rover finds a second **enemy under the kitchen table**, where the drone camera only sees the table top |
+| 1:57 | The drone spots the **medical** target |
+| 2:54 | The security rover clears the second enemy |
+| 4:52 | The medic rover clears the medical target: **all three targets done**; the rovers keep exploring until the house is mapped |
 
 ### System architecture
 
@@ -110,17 +122,13 @@ sequenceDiagram
     A->>R: next same-role pin, else back to frontiers
 ```
 
-<!--
-  SCREENSHOT GRID — uncomment rows as images are added under media/phase3/
-
-| Gazebo: full swarm in house_garden | RViz: shared map, frontiers & pins |
+| The drone flies over a room and finds an enemy target | Drone camera: detection box and the reported event |
 |:---:|:---:|
-| <img src="media/phase3/gazebo_overview.png" width="440"> | <img src="media/phase3/rviz_shared_map.png" width="440"> |
-| **Drone camera: live detection boxes** | **Rover confirm: marker turns green** |
-| <img src="media/phase3/drone_detection.png" width="440"> | <img src="media/phase3/confirm_green.png" width="440"> |
-| **Under-table target found by a rover** | **Role dispatch: TB3_1 → enemy, TB3_2 → medical** |
-| <img src="media/phase3/rover_discover.png" width="440"> | <img src="media/phase3/role_dispatch.png" width="440"> |
--->
+| <img src="media/phase3/drone_spots_enemy.jpg" width="440" alt="Gazebo: the drone above a room with a red target on the floor"> | <img src="media/phase3/drone_detection.jpg" width="440" alt="Drone camera with a detection box around the red target"> |
+| **The security rover confirms it and the marker turns green** | **A target under a table, found by the mapper rover** |
+| <img src="media/phase3/confirm_green.jpg" width="440" alt="Gazebo: the cleared target is green, the red security rover next to it"> | <img src="media/phase3/rover_discover.jpg" width="440" alt="Gazebo: a red target under a table, the blue mapper rover in front of it"> |
+| **End of the run: whole house mapped, all targets cleared** | **Right of way: the medic pulls over for the security rover** |
+| <img src="media/phase3/shared_map_final.jpg" width="440" alt="RViz: the complete shared map with three green cleared targets"> | <img src="media/phase3/right_of_way.jpg" width="440" alt="Gazebo: the yellow medic rover waits aside while the red security rover passes"> |
 
 ### Robots
 
@@ -327,12 +335,15 @@ Phase 3 was built in stages, each planned before it was implemented:
 | S5 | Air and ground in one Gazebo Sim world + anti-tip mini-rovers |
 | S6 | Drone camera detections → `/detected_pins` |
 | S7 | Ground confirmation, green recolor, rovers discovering targets on their own, enemy/medical roles |
+| S8 | Restructure (scenario config, shared Nav2/SLAM templates, ROS-free `core/` with unit tests, one-command bringup) and hardening from full runs (scan filtering between rovers, sim-time drone control) |
+| S9 | Demo polish and coordination: role colors and RViz markers, camera strip with mission events, backing out a wedged rover, right of way between rovers |
 
 ### Roadmap
 
-- [ ] Record and publish the Phase 3 role-based mission demo
-- [ ] **Phase 4:** an operator queries an object by name (e.g. `backpack`), a learned RGB detector replaces HSV, and **time to confirm** is logged
-- [ ] **Phase 5:** experiments across 10–20 randomized target placements, plotting time to find for the full team vs no drone vs no map sharing
+- [x] Record the Phase 3 role-based mission demo
+- [ ] **Phase 4, perception:** a learned detector, trained on images auto-labeled from the simulation, replaces the color markers and HSV; a thermal camera for finding people; moving people in the world that the drone can track
+- [ ] **Phase 5, realistic environments:** the same team in Unity, in a realistic house, off-road and forest scenes
+- [ ] **Evaluation:** 10–20 randomized target placements, comparing time to find for the full team vs no drone vs no map sharing
 
 ---
 
@@ -384,6 +395,7 @@ swarm-search/
 ├── worlds/                 # house_garden.sdf (Phase 3), turtlebot3_house.world (Phase 2)
 ├── nav2_params/            # Shared Nav2 config (<robot_ns> filled in per rover at launch)
 ├── slam_params/            # Shared slam_toolbox config (<robot_ns> filled in per rover)
+├── media/                  # README images
 ├── analysis/               # Coverage logger, CSV logs, plotting scripts
 ├── maps/                   # Saved team maps
 └── archive/                # Early PyBullet prototype
